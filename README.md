@@ -10,13 +10,20 @@ Sensors, scaling and filters are configured elsewhere (e.g. QuantumX.jl's
 
 ## Requirements
 
-Same as QuantumX.jl: Windows, **32-bit Julia** (`julia +release~x86`), the QuantumX.jl wrapper
-built, and the HBM SDK. The `[sources]` section of `Project.toml` takes QuantumX.jl from the
-sibling folder `../QuantumX.jl` and DAQCore from GitHub (neither is registered):
+Same as QuantumX.jl: Windows, **32-bit Julia** (`julia +release~x86`; QuantumX.jl ships its
+wrapper prebuilt for Julia 1.10 and 1.13), and the HBM runtime DLLs `HBM_QX_Framework.dll`
+(SDK version 1.4.0.1) and `pthreadVC2.dll`, which are not included (HBM license): put their folder
+on `PATH` or set `QUANTUMX_SDK_DIR`.
+
+The `[sources]` section of `Project.toml` takes QuantumX.jl and DAQCore from GitHub (neither is
+registered):
 
 ```
 julia +release~x86 --project=. -e "using Pkg; Pkg.instantiate()"
 ```
+
+To work on QuantumX.jl at the same time, use a local checkout instead:
+`Pkg.develop(path = "../QuantumX.jl")`.
 
 ## Usage
 
