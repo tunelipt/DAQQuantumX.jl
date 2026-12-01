@@ -1,0 +1,22 @@
+name = "DAQQuantumX"
+uuid = "a929f486-8128-4976-86e6-edb98b123a67"
+version = "0.1.0"
+authors = ["Paulo Jabardo <pjabardo@ipt.br> and contributors"]
+
+[deps]
+DAQCore = "7b03aed3-9854-4651-ba28-76b88bef8818"
+Dates = "ade2ca70-3891-5945-98fb-dc099432e06a"
+QuantumX = "f202c38c-fb98-485d-ab8b-899e871388e1"
+
+[sources]
+DAQCore = {rev = "main", url = "https://github.com/tunelipt/DAQCore.jl"}
+QuantumX = {path = "../QuantumX.jl"}
+
+[compat]
+julia = "1.11"
+
+[extras]
+Test = "8dfed614-e22c-5e08-85e1-65c5234f0b40"
+
+[targets]
+test = ["Test"]

@@ -1,0 +1,33 @@
+# Offline tests. Hardware tests run when ENV["QUANTUMX_TEST_IPS"] lists modules, e.g.
+#   QUANTUMX_TEST_IPS=192.168.0.219,192.168.0.217 julia +release~x86 --project=. test/runtests.jl
+# The hardware tests change the output rate of the connectors and set it to 50 Hz at the end.
+
+using Test
+using DAQQuantumX, DAQCore
+const D = DAQQuantumX
+
+@testset "DAQQuantumX" begin
+    @testset "alignment" begin
+        T = round(UInt64, 1000 * D.NTP)                  # 1000 s on the module clock
+        @test D._skips(UInt64[T, T, T], 100.0) == [0, 0, 0]
+        # second channel started 2 samples (20 ms at 100 Hz) earlier
+        t2 = T - round(UInt64, 0.02 * D.NTP)
+        @test D._skips([T, t2], 100.0) == [0, 2]
+        @test D._available([zeros(Float32, 10), zeros(Float32, 15)], [T, t2], 100.0) == 10
+        @test D._available([zeros(Float32, 10), zeros(Float32, 5)], [T, t2], 100.0) == 3
+        @test D._available([zeros(Float32, 10), Float32[]], [T, UInt64(0)], 100.0) == 0
+    end
+
+    @testset "block size" begin
+        @test D._blocksize(50, 8) == 10000                              # minimum, as HBM's demo
+        @test D._blocksize(2400, 8) == 10000
+        @test D._blocksize(19200, 2) == 4 * 19200                       # ~1 s of Float32
+        bs = D._blocksize(19200, 8)
+        @test 8 * (bs + 24) <= D.MAX_BYTES_PER_MODULE                   # ≤ 1 MB per module
+        @test 24 * (D._blocksize(19200, 24) + 24) <= D.MAX_BYTES_PER_MODULE
+    end
+
+    if haskey(ENV, "QUANTUMX_TEST_IPS") && !isempty(ENV["QUANTUMX_TEST_IPS"])
+        include("hardware.jl")
+    end
+end

@@ -1,0 +1,502 @@
+"""
+    DAQQuantumX
+
+[DAQCore](https://github.com/tunelipt/DAQCore.jl) interface to HBM QuantumX modules,
+built on [QuantumX.jl](https://github.com/tunelipt/QuantumX.jl).
+
+A [`DaqQuantumX`](@ref) device acquires selected connectors of one or more modules at a
+common output rate. Several modules are started together and their data aligned by time
+stamp (the modules must be synchronized, e.g. FireWire: one `SYNCMASTER`, the others `SLAVE`).
+Sensors, scaling and filters of the connectors are configured elsewhere; this package only
+sets the output rate.
+"""
+module DAQQuantumX
+
+using Dates
+using DAQCore
+import QuantumX
+import QuantumX: QXDevice, PARVIEW_CONNECTORPARAM, PARVIEW_SYSPARAM, signal_path
+
+export DaqQuantumX, sync_status, analog_connectors
+export daqaddinput, daqconfig, daqconfigdev, daqstart, daqread, daqacquire, daqstop,
+       isreading, samplesread, numchannels, daqchannels, daqunits, devname, devtype
+
+const NTP = 2.0^32                       # NTP time stamps: seconds × 2^32
+const MAX_BYTES_PER_MODULE = 1_000_000   # block request limit per module, see `_blocksize`
+const VIEW = PARVIEW_CONNECTORPARAM
+
+"""
+    DaqQuantumX(name, ips; port)
+    DaqQuantumX(name, devices::Vector{QXDevice})
+
+Data acquisition device made of one or more QuantumX modules.
+
+With IP addresses the modules are connected; with `QXDevice`s, already connected modules are
+used. Initially all connectors in analog input mode are acquired; select others with
+[`daqaddinput`](@ref). Set the output rate and duration with [`daqconfigdev`](@ref), then
+acquire with [`daqacquire`](@ref) or [`daqstart`](@ref)/[`daqread`](@ref).
+`close(dev)` disconnects the modules.
+
+If there are several modules, one must be the sync master (`SyncStatus` = SYNCMASTER) and the
+others slaves; otherwise a warning is printed: their clocks are then independent and the data
+are aligned only roughly (start within ~0.1 s).
+
+Fields:
+
+* `name` – device name ([`devname`](@ref))
+* `devtype` – `"QuantumX"`
+* `devices` – the modules (`QXDevice`)
+* `master` – index of the sync master in `devices` (its clock gives the common start time)
+* `chans` – channels; the physical channels are `(module index, connector)` tuples
+* `units` – unit of each channel
+* `config` – `DaqConfig` with `rate` (Hz), `time` (s) and `nsamples` (0: until `daqstop`)
+* `task` – `DaqTask` of the running or last acquisition
+* `data`, `tfirst` – samples of each channel and time stamp (NTP, module clock) of its first sample
+* `t0` – common start time (NTP, module clock) of the last acquisition
+
+## Example
+
+```julia
+dev = DaqQuantumX("strain", ["192.168.0.219", "192.168.0.217", "192.168.0.218"])
+daqaddinput(dev, [1:8, [1], 1:8])          # connectors of each module
+daqconfigdev(dev; rate = 2400, time = 10)
+X = daqacquire(dev)                        # MeasData, channels × samples
+close(dev)
+```
+"""
+mutable struct DaqQuantumX <: AbstractInputDev
+    "Device name"
+    name::String
+    "Device type"
+    devtype::String
+    "Modules used"
+    devices::Vector{QXDevice}
+    "Index of the sync master in `devices`"
+    master::Int
+    "Channels; physical channels are (module index, connector) tuples"
+    chans::DaqChannels{Vector{Tuple{Int,Int}}}
+    "Unit of each channel"
+    units::Vector{String}
+    "Configuration: rate (Hz), time (s), nsamples"
+    config::DaqConfig
+    "Data acquisition task"
+    task::DaqTask
+    "Samples of each channel (current or last acquisition)"
+    data::Vector{Vector{Float32}}
+    "Time stamp (NTP, module clock) of the first sample of each channel; 0 = none yet"
+    tfirst::Vector{UInt64}
+    "Common start time (NTP, module clock) of the last acquisition"
+    t0::UInt64
+end
+
+DAQCore.devname(dev::DaqQuantumX) = dev.name
+DAQCore.devtype(dev::DaqQuantumX) = dev.devtype
+DAQCore.numchannels(dev::DaqQuantumX) = numchannels(dev.chans)
+DAQCore.daqchannels(dev::DaqQuantumX) = daqchannels(dev.chans)
+DAQCore.daqunits(dev::DaqQuantumX) = dev.units
+DAQCore.isreading(dev::DaqQuantumX) = isreading(dev.task)
+"Number of (aligned) samples per channel acquired so far."
+DAQCore.samplesread(dev::DaqQuantumX) = samplesread(dev.task)
+
+function DaqQuantumX(name::AbstractString, devices::AbstractVector{QXDevice})
+    isempty(devices) && throw(ArgumentError("at least one module is needed"))
+    status = sync_status.(devices)
+    master = findfirst(==("SYNCMASTER"), status)
+    if length(devices) > 1 && (master === nothing || any(st -> st ∉ ("SYNCMASTER", "SLAVE"), status))
+        @warn "the modules do not report a sync master with slaves; their clocks are independent " *
+              "and the data are only roughly aligned (start within ~0.1 s)" modules =
+              [d.ip => st for (d, st) in zip(devices, status)]
+    end
+    chans = DaqChannels(String[], Tuple{Int,Int}[])
+    dev = DaqQuantumX(String(name), "QuantumX", collect(devices), something(master, 1), chans,
+                      String[], DaqConfig(), DaqTask(), Vector{Float32}[], UInt64[], 0)
+    daqaddinput(dev)
+    return dev
+end
+
+function DaqQuantumX(name::AbstractString, ips::AbstractVector{<:AbstractString};
+                     port::Integer = QuantumX.QX_DEFAULT_PORT)
+    devices = QXDevice[]
+    try
+        for ip in ips
+            push!(devices, QuantumX.connect(ip; port))
+        end
+        return DaqQuantumX(name, devices)
+    catch
+        foreach(_disconnect, devices)
+        rethrow()
+    end
+end
+
+DaqQuantumX(name::AbstractString, ip::AbstractString; kw...) = DaqQuantumX(name, [ip]; kw...)
+
+function _disconnect(d::QXDevice)
+    try
+        QuantumX.disconnect(d)
+    catch e
+        @warn "could not disconnect $(d.ip)" exception = e
+    end
+end
+
+"Stop a running acquisition and disconnect all modules."
+function Base.close(dev::DaqQuantumX)
+    isreading(dev) && daqstop(dev)
+    foreach(_disconnect, dev.devices)
+    return nothing
+end
+
+function Base.show(io::IO, dev::DaqQuantumX)
+    println(io, "DaqQuantumX \"", dev.name, "\": ", length(dev.devices), " module(s), ",
+            numchannels(dev), " channel(s)")
+    for (k, d) in enumerate(dev.devices)
+        cs = [c for (m, c) in dev.chans.physchans if m == k]
+        println(io, "  ", k, ": ", d.ip, k == dev.master ? " (master)" : "", ", connectors ",
+                isempty(cs) ? "none" : join(cs, ","))
+    end
+    if fhaskey(dev.config, "rate")
+        n = iparam(dev.config, "nsamples")
+        print(io, "  rate ", fparam(dev.config, "rate"), " Hz, ",
+              n == 0 ? "continuous (until daqstop)" : "$(fparam(dev.config, "time")) s = $n samples")
+    else
+        print(io, "  not configured (daqconfigdev)")
+    end
+    isreading(dev) && print(io, ", reading")
+end
+
+# ------------------------------------------------------------------ module information
+
+"""
+    sync_status(dev::QXDevice) -> String
+
+`SyncStatus` of a module from its system parameters: `"SYNCMASTER"`, `"SLAVE"`, `"SINGLE"`
+or `"unknown"`.
+"""
+function sync_status(d::QXDevice)
+    m = match(r"<SyncStatus>([^<]*)</SyncStatus>", QuantumX.read_xml(d, PARVIEW_SYSPARAM))
+    return m === nothing ? "unknown" : uppercase(m[1])
+end
+
+"""
+    analog_connectors(dev::QXDevice) -> Vector{Int}
+
+Connectors of a module that are in analog input mode.
+"""
+analog_connectors(d::QXDevice) =
+    sort!(unique!([parse(Int, m[1]) for m in
+                   eachmatch(r"<Connector(\d+)><Mode choice=\"AnalogInChannel\">", QuantumX.read_xml(d, VIEW))]))
+
+_signal_params(d::QXDevice, c) =
+    QuantumX.parse_xml(QuantumX.stSignalParams, QuantumX.read_xml_section(d, VIEW, signal_path(c)))
+
+function _unit(p)
+    u = QuantumX.cstring(p.OutputUnitUsr)
+    return isempty(u) ? QuantumX.unit_name(p.OutputUnit) : u
+end
+
+_rate(d::QXDevice, c) = QuantumX.read_parameter(d, VIEW, signal_path(c), "OutputRate")
+
+# ------------------------------------------------------------------ channels
+
+"""
+    daqaddinput(dev::DaqQuantumX; names = nothing)
+    daqaddinput(dev::DaqQuantumX, connectors; names = nothing)
+    daqaddinput(dev::DaqQuantumX, ip => connectors, ...; names = nothing)
+
+Select the connectors to acquire; replaces the previous selection.
+
+* without `connectors`: all connectors in analog input mode of all modules;
+* `connectors`: one collection per module in the order of `dev.devices`
+  (e.g. `[1:8, [1], Int[]]`; empty: module not used);
+* pairs `ip => connectors`: modules not named are not used.
+
+Channel names are `names` (a vector with one name per channel) or `"M<k>C<c>"`
+(module index `k`, connector `c`). The unit of each channel is read from the module. If an
+output rate was configured ([`daqconfigdev`](@ref)), it is also written to the new channels.
+"""
+DAQCore.daqaddinput(dev::DaqQuantumX; names = nothing) =
+    daqaddinput(dev, [analog_connectors(d) for d in dev.devices]; names)
+
+function DAQCore.daqaddinput(dev::DaqQuantumX, p1::Pair, ps::Pair...; names = nothing)
+    conns = [Int[] for _ in dev.devices]
+    for (ip, cs) in (p1, ps...)
+        k = findfirst(d -> d.ip == ip, dev.devices)
+        k === nothing && throw(ArgumentError("module $ip is not part of this device"))
+        append!(conns[k], cs)
+    end
+    return daqaddinput(dev, conns; names)
+end
+
+function DAQCore.daqaddinput(dev::DaqQuantumX, connectors::AbstractVector; names = nothing)
+    isreading(dev) && error("cannot change the channels while reading")
+    length(connectors) == length(dev.devices) ||
+        throw(ArgumentError("one connector list per module needed ($(length(dev.devices))), got $(length(connectors))"))
+    phys = Tuple{Int,Int}[(k, Int(c)) for (k, cs) in enumerate(connectors) for c in cs]
+    isempty(phys) && throw(ArgumentError("no connectors selected"))
+    allunique(phys) || throw(ArgumentError("a connector is selected more than once"))
+    chnames = names === nothing ? ["M$(k)C$(c)" for (k, c) in phys] : string.(collect(names))
+    length(chnames) == length(phys) ||
+        throw(ArgumentError("$(length(phys)) channels but $(length(chnames)) names"))
+    allunique(chnames) || throw(ArgumentError("channel names must be unique"))
+
+    units = [_unit(_signal_params(dev.devices[k], c)) for (k, c) in phys]
+    dev.chans = DaqChannels(chnames, phys)
+    dev.units = units
+    fhaskey(dev.config, "rate") && _setrate!(dev, fparam(dev.config, "rate"))
+    return nothing
+end
+
+# ------------------------------------------------------------------ configuration
+
+"""
+    daqconfigdev(dev::DaqQuantumX; rate = 2400, time = 10)
+
+Set the output rate (Hz) of all selected connectors and the measuring time (s).
+`time = 0` acquires until [`daqstop`](@ref).
+
+The module rounds a rate up to the next supported value (MX840: ..., 600, 1200, 2400,
+4800, 9600, 19200) and a lowpass filter may limit it; the rate is read back and the actual
+value is used (with a warning if it differs). All selected connectors must end up at the
+same rate, otherwise an error is thrown.
+"""
+function DAQCore.daqconfigdev(dev::DaqQuantumX; rate::Real = 2400, time::Real = 10)
+    isreading(dev) && error("cannot configure while reading")
+    rate > 0 || throw(ArgumentError("rate must be positive"))
+    time >= 0 || throw(ArgumentError("time must be >= 0"))
+    numchannels(dev) > 0 || error("no channels selected (daqaddinput)")
+    fs = _setrate!(dev, rate)
+    fparam!(dev.config, "rate", fs)
+    fparam!(dev.config, "time", time)
+    iparam!(dev.config, "nsamples", round(Int, time * fs))
+    return nothing
+end
+
+"""
+    daqconfig(dev::DaqQuantumX; rate or dt, time or nsamples)
+
+Generic DAQCore configuration; see [`daqconfigdev`](@ref). `nsamples = 0` (or `time = 0`)
+acquires until [`daqstop`](@ref).
+"""
+function DAQCore.daqconfig(dev::DaqQuantumX; kw...)
+    haskey(kw, :rate) && haskey(kw, :dt) && throw(ArgumentError("give either `rate` or `dt`"))
+    haskey(kw, :time) && haskey(kw, :nsamples) && throw(ArgumentError("give either `time` or `nsamples`"))
+    rate = haskey(kw, :rate) ? kw[:rate] : haskey(kw, :dt) ? 1 / kw[:dt] :
+           throw(ArgumentError("`rate` or `dt` is required"))
+    if haskey(kw, :nsamples)
+        daqconfigdev(dev; rate, time = 0)
+        n = Int(kw[:nsamples])
+        iparam!(dev.config, "nsamples", n)
+        fparam!(dev.config, "time", n / fparam(dev.config, "rate"))
+    else
+        daqconfigdev(dev; rate, time = get(kw, :time, 10))
+    end
+    return nothing
+end
+
+# Write the output rate to all selected connectors and read it back. On a module, rates are
+# lowered from the highest connector down and raised from connector 1 up: an MX840 keeps
+# connector 1 at a rate >= the other connectors'. Returns the common actual rate.
+function _setrate!(dev::DaqQuantumX, rate::Real)
+    phys = dev.chans.physchans
+    for (k, d) in enumerate(dev.devices)
+        cs = sort!([c for (m, c) in phys if m == k])
+        isempty(cs) && continue
+        old = Dict(c => _rate(d, c) for c in cs)
+        for c in reverse(cs)
+            old[c] > rate && QuantumX.write_parameter(d, VIEW, signal_path(c), "OutputRate", Float64(rate))
+        end
+        for c in cs
+            old[c] < rate && QuantumX.write_parameter(d, VIEW, signal_path(c), "OutputRate", Float64(rate))
+        end
+    end
+    rates = [_rate(dev.devices[k], c) for (k, c) in phys]
+    if !all(==(rates[1]), rates)
+        bad = join(("$(dev.devices[k].ip)/$c: $r Hz" for ((k, c), r) in zip(phys, rates)), ", ")
+        error("the connectors do not reach a common output rate for $rate Hz ($bad); " *
+              "a lowpass filter may limit the rate, or connector 1 of a module (not selected) " *
+              "may be below the requested rate")
+    end
+    rates[1] != rate && @warn "output rate $(rates[1]) Hz instead of $rate Hz"
+    return rates[1]
+end
+
+# ------------------------------------------------------------------ acquisition
+
+# bytes per signal and block: ~1 s of Float32 values, at most MAX_BYTES_PER_MODULE per module.
+# Block requests near the 2 MB limit rebooted MX840 modules (8 × 19200 Hz × 4 s ≈ 2.5 MB).
+_blocksize(rate, nsig) = min(max(10000, ceil(Int, 4rate)), fld(MAX_BYTES_PER_MODULE, nsig) - QuantumX.DAQ_HEADER_SIZE)
+
+# samples to drop at the start of each channel so that all start at the latest first sample
+function _skips(tfirst::AbstractVector{<:Integer}, rate)
+    tstart = maximum(tfirst)
+    return [round(Int, (Int64(tstart) - Int64(t)) / NTP * rate) for t in tfirst]
+end
+
+# number of aligned samples available
+function _available(data, tfirst, rate)
+    (isempty(tfirst) || any(iszero, tfirst)) && return 0
+    skips = _skips(tfirst, rate)
+    return max(0, minimum(length(v) - s for (v, s) in zip(data, skips)))
+end
+
+"""
+    daqstart(dev::DaqQuantumX)
+
+Start an acquisition and return immediately; the data are read by a background task.
+Collect them with [`daqread`](@ref); [`daqstop`](@ref) ends the acquisition early.
+
+All modules are subscribed with the same start time, the current time of the sync master.
+"""
+function DAQCore.daqstart(dev::DaqQuantumX)
+    isreading(dev) && error("already reading")
+    fhaskey(dev.config, "rate") || error("not configured: call daqconfigdev first")
+    numchannels(dev) > 0 || error("no channels selected (daqaddinput)")
+    tsk = dev.task
+    cleartask!(tsk)
+    subs, sigidx, trigger = _subscribe!(dev)
+    tsk.isreading = true
+    tsk.task = @async _acquire!(dev, subs, sigidx, trigger)
+    return tsk.task
+end
+
+function _subscribe!(dev::DaqQuantumX)
+    rate, nsamples = fparam(dev.config, "rate"), iparam(dev.config, "nsamples")
+    phys, nch = dev.chans.physchans, numchannels(dev)
+    dev.data = [sizehint!(Float32[], nsamples > 0 ? nsamples + 64 : 0) for _ in 1:nch]
+    dev.tfirst = zeros(UInt64, nch)
+    subs = QuantumX.Subscription[]
+    sigidx = Vector{Int}[]            # channel indices of each subscription, by user signal id
+    t0, trigger = QuantumX.module_time(dev.devices[dev.master])
+    dev.task.time = now()             # wall clock at the common start time
+    try
+        for (k, d) in enumerate(dev.devices)
+            idx = [i for i in 1:nch if phys[i][1] == k]
+            isempty(idx) && continue
+            cs = [phys[i][2] for i in idx]
+            push!(subs, QuantumX.subscribe(d, signal_path.(cs); starttime = t0,
+                                           blocksize = _blocksize(rate, length(cs))))
+            push!(sigidx, idx)
+        end
+    catch
+        _teardown(subs, trigger)
+        rethrow()
+    end
+    dev.t0 = t0
+    return subs, sigidx, trigger
+end
+
+function _teardown(subs, trigger)
+    for sub in subs
+        try
+            QuantumX.unsubscribe(sub)
+        catch e
+            @warn "unsubscribe failed ($(sub.dev.ip))" exception = e
+        end
+    end
+    try
+        QuantumX.clear_trigger(trigger)
+    catch e
+        @warn "could not remove the start trigger" exception = e
+    end
+end
+
+# Background loop: keep one block request pending per module, poll without blocking
+# (timeout 0) and yield between polls, so the REPL and other tasks keep running.
+function _acquire!(dev::DaqQuantumX, subs, sigidx, trigger)
+    tsk = dev.task
+    rate, nsamples = fparam(dev.config, "rate"), iparam(dev.config, "nsamples")
+    t1 = time_ns()
+    try
+        while !tsk.stop
+            progress = false
+            for (s, sub) in enumerate(subs)
+                sub.pending === nothing && QuantumX.request_block(sub)
+                blocks = QuantumX.wait_block(sub; timeout_ms = 0)
+                blocks === nothing && continue
+                progress = true
+                for b in blocks
+                    isempty(b.values) && continue
+                    i = sigidx[s][b.usersigid]
+                    isempty(dev.data[i]) && (dev.tfirst[i] = b.header.TimeStamp)
+                    append!(dev.data[i], b.values)
+                end
+            end
+            if progress
+                n = _available(dev.data, dev.tfirst, rate)
+                tsk.nread = nsamples > 0 ? min(n, nsamples) : n
+                settiming!(tsk, t1, time_ns(), tsk.nread)
+                nsamples > 0 && n >= nsamples && break
+            else
+                sleep(0.005)
+            end
+        end
+    finally
+        _teardown(subs, trigger)
+        tsk.isreading = false
+        tsk.stop = false
+    end
+    return nothing
+end
+
+"""
+    daqstop(dev::DaqQuantumX)
+
+End a running acquisition; the data acquired so far remain available to [`daqread`](@ref).
+"""
+function DAQCore.daqstop(dev::DaqQuantumX)
+    t = dev.task.task
+    if isreading(dev)          # (an @async task may not have started running yet)
+        dev.task.stop = true
+        try
+            wait(t)
+        catch      # an error of the acquisition is reported by daqread
+        end
+    end
+    return nothing
+end
+
+"""
+    daqread(dev::DaqQuantumX) -> MeasData
+
+Wait for the acquisition started by [`daqstart`](@ref) to finish and return the data
+(`Matrix{Float32}`, one row per channel, invalid values as `NaN`). A continuous
+acquisition (`time = 0`) is stopped first. The channels are aligned by their time stamps;
+the start time is the wall clock time of the common start.
+"""
+function DAQCore.daqread(dev::DaqQuantumX)
+    t = dev.task.task
+    isreading(dev) || istaskdone(t) || error("no acquisition started (daqstart)")
+    iparam(dev.config, "nsamples") == 0 && daqstop(dev)
+    wait(t)                    # rethrows an error of the acquisition
+    return _measdata(dev)
+end
+
+"""
+    daqacquire(dev::DaqQuantumX) -> MeasData
+
+Acquire for the configured time and return the data (`daqstart` + `daqread`).
+"""
+function DAQCore.daqacquire(dev::DaqQuantumX)
+    iparam(dev.config, "nsamples") > 0 ||
+        error("daqacquire needs a finite time (daqconfigdev(dev; time > 0)); use daqstart/daqstop/daqread")
+    daqstart(dev)
+    return daqread(dev)
+end
+
+function _measdata(dev::DaqQuantumX)
+    rate, nsamples = fparam(dev.config, "rate"), iparam(dev.config, "nsamples")
+    nch = numchannels(dev)
+    for i in 1:nch
+        iszero(dev.tfirst[i]) && error("no data received for channel $(daqchannels(dev)[i])")
+    end
+    skips = _skips(dev.tfirst, rate)
+    n = _available(dev.data, dev.tfirst, rate)
+    nsamples > 0 && (n = min(n, nsamples))
+    X = Matrix{Float32}(undef, nch, n)
+    for i in 1:nch
+        X[i, :] .= view(dev.data[i], skips[i]+1:skips[i]+n)
+    end
+    sampling = DaqSamplingRate(rate, n, dev.task.time)
+    return MeasData(devname(dev), devtype(dev), sampling, X, dev.chans, copy(dev.units))
+end
+
+end # module
