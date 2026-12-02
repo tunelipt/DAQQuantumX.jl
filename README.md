@@ -71,6 +71,34 @@ close(dev)                   # disconnect
 ```
 
 The generic `daqconfig(dev; rate or dt, time or nsamples)` works too.
+`daqpeek(dev, k)` returns the samples `k:samplesread(dev)` while an acquisition runs (and after
+it), `daqpeek(dev)` the latest sample of each channel.
+
+## Live view
+
+GLMakie does not work in 32-bit Julia (its OpenGL calls use the wrong calling convention there and
+crash). [`examples/live`](examples/live) therefore streams the data from the acquiring 32-bit Julia
+over TCP to a viewer in a 64-bit Julia:
+
+```julia
+# 32-bit Julia, next to the acquisition
+include("examples/live/LiveStream.jl"); using .LiveStream
+live = LiveServer(dev)            # port 5555; every acquisition of dev is streamed
+daqconfigdev(dev; rate = 600, time = 0); daqstart(dev)
+...
+close(live)
+```
+
+```
+# 64-bit Julia (once: julia --project=examples/live -e "using Pkg; Pkg.instantiate()")
+julia --project=examples/live examples/live/viewer.jl --window 10 --channels u1,force
+```
+
+The viewer shows the last `--window` seconds of each channel (min/max decimated to `--points`
+per channel), follows new acquisitions and reconnects by itself, so either side can be started
+first and the viewer closed and started again at any time. The server only reads the data
+(`daqpeek`), in a task between the acquisition's polls; a viewer that connects during an acquisition
+first gets the last 10 s (`backlog`).
 
 ## Behaviour
 

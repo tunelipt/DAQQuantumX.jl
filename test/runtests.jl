@@ -46,6 +46,19 @@ const D = DAQQuantumX
         @test_throws ArgumentError set_led_mode(dev, :purple)            # checked before any module call
         @test_throws ArgumentError set_led_mode(dev, "d", :green)
         @test_throws ArgumentError flash_led(dev; color = :normal)
+
+        # daqpeek: aligned samples; channel 2 started one sample (0.1 s at 10 Hz) earlier
+        @test size(daqpeek(dev, 1)) == (3, 0) && all(isnan, daqpeek(dev))
+        D.fparam!(dev.config, "rate", 10.0)
+        t = UInt64(1000) << 32
+        dev.tfirst = [t, t - UInt64(2)^32 ÷ 10, t]
+        dev.data = [Float32[1, 2, 3, 4, 5], Float32[0, 1, 2, 3, 4, 5], Float32[11, 12, 13, 14]]
+        dev.task.nread = 4
+        @test daqpeek(dev, 1) == Float32[1 2 3 4; 1 2 3 4; 11 12 13 14]
+        @test daqpeek(dev, 3) == Float32[3 4; 3 4; 13 14]
+        @test size(daqpeek(dev, 5)) == (3, 0)
+        @test daqpeek(dev) == Float32[4, 4, 14]
+        @test_throws ArgumentError daqpeek(dev, 0)
     end
 
     if haskey(ENV, "QUANTUMX_TEST_IPS") && !isempty(ENV["QUANTUMX_TEST_IPS"])

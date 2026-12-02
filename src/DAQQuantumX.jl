@@ -21,7 +21,7 @@ import QuantumX: QXDevice, PARVIEW_CONNECTORPARAM, PARVIEW_SYSPARAM, signal_path
 
 export DaqQuantumX, sync_status, analog_connectors, set_filter, set_sensor, set_zero, set_led_mode, flash_led
 export daqaddinput, daqconfig, daqconfigdev, daqstart, daqread, daqacquire, daqstop,
-       isreading, samplesread, numchannels, daqchannels, daqunits, devname, devtype
+       isreading, samplesread, numchannels, daqchannels, daqunits, devname, devtype, daqpeek
 
 const NTP = 2.0^32                       # NTP time stamps: seconds × 2^32
 const MAX_BYTES_PER_MODULE = 1_000_000   # block request limit per module, see `_blocksize`
@@ -700,6 +700,39 @@ function DAQCore.daqacquire(dev::DaqQuantumX)
         error("daqacquire needs a finite time (daqconfigdev(dev; time > 0)); use daqstart/daqstop/daqread")
     daqstart(dev)
     return daqread(dev)
+end
+
+"""
+    daqpeek(dev::DaqQuantumX, first::Integer) -> Matrix{Float32}
+    daqpeek(dev::DaqQuantumX) -> Vector{Float32}
+
+Look at the data of the current (or last) acquisition without disturbing it: the aligned
+samples `first:samplesread(dev)` (channels × samples, empty if there are none yet), or the
+latest sample of each channel (`NaN` before the first one). For live views, e.g.
+
+```julia
+daqstart(dev); k = 1
+while isreading(dev)
+    X = daqpeek(dev, k); k += size(X, 2)    # new samples only
+    sleep(0.1)
+end
+```
+"""
+function DAQCore.daqpeek(dev::DaqQuantumX, first::Integer)
+    first >= 1 || throw(ArgumentError("first sample must be ≥ 1, got $first"))
+    nch, n = numchannels(dev), samplesread(dev)
+    m = max(0, n - first + 1)
+    X = Matrix{Float32}(undef, nch, m)
+    m == 0 && return X
+    skips = _skips(dev.tfirst, fparam(dev.config, "rate"))
+    for i in 1:nch
+        X[i, :] .= view(dev.data[i], skips[i]+first:skips[i]+n)
+    end
+    return X
+end
+function DAQCore.daqpeek(dev::DaqQuantumX)
+    n = samplesread(dev)
+    return n == 0 ? fill(NaN32, numchannels(dev)) : vec(daqpeek(dev, n))
 end
 
 function _measdata(dev::DaqQuantumX)
