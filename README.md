@@ -61,6 +61,16 @@ The generic `daqconfig(dev; rate or dt, time or nsamples)` works too.
   The module rounds a rate up to a supported value, and a low lowpass cutoff limits it (e.g. a 5 Hz
   Bessel filter allows 2400 Hz, not 19200 Hz); the actual rate is used (with a warning), and an error
   is thrown if the connectors end up at different rates. Rates are not restored afterwards.
+  After a rate change, `daqstart` waits until 2 s have passed: started right after a rate was
+  lowered, a module rejected the start time (`ERR_DAQ_TRIGTIME`) or rebooted.
+* **Anti-aliasing.** The modules reduce their samples to the output rate **without** an
+  anti-aliasing filter: a 30 Hz signal acquired at 25 Hz appears as a 5 Hz signal at full
+  amplitude. The connector's lowpass is the only protection; set its cutoff well below half
+  the output rate, e.g. with QuantumX.jl's `set_filter(dev.devices[k], connector;
+  characteristic = :butterworth, freq = 10)` (at 25 Hz this suppressed a 60 Hz signal's alias
+  by 57 dB; a 10 Hz Bessel by 31 dB). A very low cutoff in turn limits the output rate.
+  Filter delays are not corrected in the time stamps, so channels compared in time need the
+  same filter.
 * **Synchronization.** With several modules, one must be the sync master (`SyncStatus` SYNCMASTER,
   e.g. FireWire) and the others slaves; otherwise a warning is printed and the data are only roughly
   aligned. All modules are subscribed with the master's current time as start time, and the channels

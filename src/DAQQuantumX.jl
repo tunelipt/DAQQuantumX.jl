@@ -24,6 +24,10 @@ export daqaddinput, daqconfig, daqconfigdev, daqstart, daqread, daqacquire, daqs
 const NTP = 2.0^32                       # NTP time stamps: seconds × 2^32
 const MAX_BYTES_PER_MODULE = 1_000_000   # block request limit per module, see `_blocksize`
 const VIEW = PARVIEW_CONNECTORPARAM
+# Pause between an output rate change and the start of an acquisition. Started right after the
+# rate was lowered, an MX840 (fw 1.5.12) rejected the start time (ERR_DAQ_TRIGTIME, 4 of 7
+# starts) or rebooted; with 2 s, 12 of 12 starts worked (2026-12-02, 50 → 20 → 10 → 5 Hz).
+const RATE_SETTLE = 2.0
 
 """
     DaqQuantumX(name, ips; port)
@@ -87,6 +91,8 @@ mutable struct DaqQuantumX <: AbstractInputDev
     tfirst::Vector{UInt64}
     "Common start time (NTP, module clock) of the last acquisition"
     t0::UInt64
+    "Computer time (`time()`) of the last output rate change; `daqstart` waits `RATE_SETTLE` s after it"
+    tchanged::Float64
 end
 
 DAQCore.devname(dev::DaqQuantumX) = dev.name
@@ -109,7 +115,7 @@ function DaqQuantumX(name::AbstractString, devices::AbstractVector{QXDevice})
     end
     chans = DaqChannels(String[], Tuple{Int,Int}[])
     dev = DaqQuantumX(String(name), "QuantumX", collect(devices), something(master, 1), chans,
-                      String[], DaqConfig(), DaqTask(), Vector{Float32}[], UInt64[], 0)
+                      String[], DaqConfig(), DaqTask(), Vector{Float32}[], UInt64[], 0, 0.0)
     daqaddinput(dev)
     return dev
 end
@@ -302,10 +308,14 @@ function _setrate!(dev::DaqQuantumX, rate::Real)
         isempty(cs) && continue
         old = Dict(c => _rate(d, c) for c in cs)
         for c in reverse(cs)
-            old[c] > rate && QuantumX.write_parameter(d, VIEW, signal_path(c), "OutputRate", Float64(rate))
+            old[c] > rate || continue
+            QuantumX.write_parameter(d, VIEW, signal_path(c), "OutputRate", Float64(rate))
+            dev.tchanged = time()
         end
         for c in cs
-            old[c] < rate && QuantumX.write_parameter(d, VIEW, signal_path(c), "OutputRate", Float64(rate))
+            old[c] < rate || continue
+            QuantumX.write_parameter(d, VIEW, signal_path(c), "OutputRate", Float64(rate))
+            dev.tchanged = time()
         end
     end
     rates = [_rate(dev.devices[k], c) for (k, c) in phys]
@@ -365,6 +375,8 @@ function _subscribe!(dev::DaqQuantumX)
     dev.tfirst = zeros(UInt64, nch)
     subs = QuantumX.Subscription[]
     sigidx = Vector{Int}[]            # channel indices of each subscription, by user signal id
+    wait = RATE_SETTLE - (time() - dev.tchanged)
+    wait > 0 && sleep(wait)           # the modules need time after a rate change (RATE_SETTLE)
     t0, trigger = QuantumX.module_time(dev.devices[dev.master])
     dev.task.time = now()             # wall clock at the common start time
     try
