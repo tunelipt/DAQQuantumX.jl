@@ -6,7 +6,9 @@ authors = ["Paulo Jabardo <pjabardo@ipt.br> and contributors"]
 [deps]
 DAQCore = "7b03aed3-9854-4651-ba28-76b88bef8818"
 Dates = "ade2ca70-3891-5945-98fb-dc099432e06a"
+Logging = "56ddb016-857b-54e1-b83d-db4d58db5568"
 QuantumX = "f202c38c-fb98-485d-ab8b-899e871388e1"
+Sockets = "6462fe0b-24de-5631-8697-dd941f90decc"
 
 [sources]
 DAQCore = {rev = "main", url = "https://github.com/tunelipt/DAQCore.jl"}
@@ -14,6 +16,9 @@ QuantumX = {rev = "main", url = "https://github.com/tunelipt/QuantumX.jl"}
 
 [compat]
 julia = "1.11"
+
+[apps.quantumx-server]
+submodule = "Server"
 
 [extras]
 Test = "8dfed614-e22c-5e08-85e1-65c5234f0b40"

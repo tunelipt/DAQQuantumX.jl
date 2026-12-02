@@ -752,4 +752,6 @@ function _measdata(dev::DaqQuantumX)
     return MeasData(devname(dev), devtype(dev), sampling, X, dev.chans, copy(dev.units))
 end
 
+include("server.jl")
+
 end # module

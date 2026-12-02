@@ -3,7 +3,7 @@
 # The hardware tests change the output rate of the connectors and set it to 50 Hz at the end.
 
 using Test
-using DAQQuantumX, DAQCore
+using DAQQuantumX, DAQCore, Sockets
 const D = DAQQuantumX
 
 @testset "DAQQuantumX" begin
@@ -59,6 +59,46 @@ const D = DAQQuantumX
         @test size(daqpeek(dev, 5)) == (3, 0)
         @test daqpeek(dev) == Float32[4, 4, 14]
         @test_throws ArgumentError daqpeek(dev, 0)
+    end
+
+    @testset "server (no modules)" begin
+        S = D.Server
+        # plain values: enums become symbols (invalid ones numbers), C strings strings
+        Q = D.QuantumX
+        s = S._plain(Q.parse_xml(Q.stSensor, "<Sensor/>"))
+        @test s isa NamedTuple && s.Type === :BRIDGESENSOR && s.Bridge.BridgeType === Int64(0) && s.PhysUnitUsr == ""
+        io = IOBuffer(); S.writemsg(io, (:ok, s, Tuple{Int64,String}[])); seekstart(io)
+        @test S.readmsg(io)[2] == s
+
+        # sessions over a real socket: handshake, token, errors without modules
+        function session(token, hello)
+            srv = listen(ip"127.0.0.1", 0)
+            port = Int(getsockname(srv)[2])
+            c = connect(port)
+            sock = accept(srv)
+            t = @async S._session(sock, S.Session(99, "test", nothing, Tuple{Int64,String}[]), token)
+            S.writemsg(c, (:hello, hello, (;)))
+            r = S.readmsg(c)
+            return c, r, t, srv
+        end
+        c, r, t, srv = session(nothing, (S.PROTOCOL_VERSION, nothing))
+        @test r[1] === :ok && r[2].protocol == S.PROTOCOL_VERSION && r[2].session == 99
+        req(op, args...; kw...) = (S.writemsg(c, (op, args, values(kw))); S.readmsg(c))
+        @test req(:ping) == (:ok, :pong, Tuple{Int64,String}[])
+        r = req(:daqstart); @test r[1] === :error && occursin("no modules connected", r[2])
+        r = req(:rm, "-rf"); @test r[1] === :error && occursin("unknown operation", r[2])
+        @test req(:close)[1] === :ok
+        close(c); wait(t); close(srv)
+
+        c, r, t, srv = session(nothing, (S.PROTOCOL_VERSION + 1, nothing))
+        @test r[1] === :error && occursin("protocol version", r[2])
+        wait(t); close(c); close(srv)
+        c, r, t, srv = session("s3cret", (S.PROTOCOL_VERSION, "wrong"))
+        @test r[1] === :error && occursin("token", r[2])
+        wait(t); close(c); close(srv)
+        c, r, t, srv = session("s3cret", (S.PROTOCOL_VERSION, "s3cret"))
+        @test r[1] === :ok
+        close(c); wait(t); close(srv)
     end
 
     if haskey(ENV, "QUANTUMX_TEST_IPS") && !isempty(ENV["QUANTUMX_TEST_IPS"])

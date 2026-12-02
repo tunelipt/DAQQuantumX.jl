@@ -9,6 +9,10 @@ The output rate, filters, sensors and zero of the selected channels can be set f
 (`daqconfigdev`, `set_filter`, `set_sensor`, `set_zero`), and their connector LEDs blinked
 (`flash_led`, `set_led_mode`); other settings with QuantumX.jl or HBM's catman/QuantumX Assistant.
 
+With the included server (`quantumx-server`, see [Server](#server-64-bit-julia-and-other-computers)),
+the same device can be used from 64-bit Julia or other computers through
+[DAQQuantumXClient.jl](https://github.com/tunelipt/DAQQuantumXClient.jl).
+
 ## Requirements
 
 Same as QuantumX.jl: Windows, **32-bit Julia** (`julia +release~x86`; QuantumX.jl ships its
@@ -99,6 +103,36 @@ per channel), follows new acquisitions and reconnects by itself, so either side 
 first and the viewer closed and started again at any time. The server only reads the data
 (`daqpeek`), in a task between the acquisition's polls; a viewer that connects during an acquisition
 first gets the last 10 s (`backlog`).
+
+## Server: 64-bit Julia and other computers
+
+`DAQQuantumX.Server` serves `DaqQuantumX` devices over TCP to
+[DAQQuantumXClient.jl](https://github.com/tunelipt/DAQQuantumXClient.jl), which runs in any Julia
+(e.g. 64-bit, where GLMakie works) and needs no HBM software. Install it as an app with the 32-bit
+Julia and start it in a terminal:
+
+```
+julia +release~x86 -e "using Pkg; Pkg.Apps.add(url = \"https://github.com/tunelipt/DAQQuantumX.jl\")"
+quantumx-server                       # ~/.julia/bin must be on PATH; --help for options
+```
+
+or without installing: `julia +release~x86 --project=. -m DAQQuantumX.Server`, or
+`DAQQuantumX.Server.serve()` in a session. On the client side:
+
+```julia
+using DAQQuantumXClient
+dev = DaqQuantumXClient("strain", ["192.168.0.219", "192.168.0.217"])
+daqconfigdev(dev; rate = 2400, time = 10); X = daqacquire(dev)
+```
+
+* Each connection is a session with its own device; a module can be used by one session at a
+  time. When a client disconnects, its acquisition is stopped and its modules are disconnected.
+* Warnings logged during a request (or during an acquisition it started) are sent to the client.
+* Only clients on the same computer can connect (`127.0.0.1:5600`) unless the server is started
+  with `--host 0.0.0.0`; then give `--token <secret>` (or `QUANTUMX_SERVER_TOKEN`), which clients
+  must present. The connection is not encrypted.
+* The protocol ([src/protocol.jl](src/protocol.jl), the same file in the client) encodes plain
+  values only (no Julia serialization), and the server runs a fixed list of operations.
 
 ## Behaviour
 
