@@ -5,8 +5,9 @@ modules, built on [QuantumX.jl](https://github.com/tunelipt/QuantumX.jl).
 
 A `DaqQuantumX` device acquires selected connectors of one or more QuantumX modules at a common
 output rate. Several modules start together and their data are aligned by time stamp.
-Sensors, scaling and filters are configured elsewhere (e.g. QuantumX.jl's
-`examples/configure.jl` or HBM's catman/QuantumX Assistant); this package only sets the output rate.
+Sensors and scaling are configured elsewhere (QuantumX.jl's `set_sensor` or
+`examples/configure.jl`, or HBM's catman/QuantumX Assistant); this package sets the output rate
+and the filters.
 
 ## Requirements
 
@@ -39,6 +40,10 @@ daqaddinput(dev, "192.168.0.219" => 1:2, "192.168.0.218" => [3]; names = ["u1", 
 
 daqconfigdev(dev; rate = 2400, time = 10)   # output rate in Hz, duration in s
 
+# filters of all channels, or of channels given by name/number (QuantumX's `set_filter`)
+set_filter(dev; characteristic = :butterworth, freq = 500)
+set_filter(dev, ["u1", "u2"]; type = :off)
+
 X = daqacquire(dev)          # blocks; MeasData with a channels × samples Matrix{Float32}
 X["u1"], samplingrate(X), daqtime(X), daqunits(dev)
 
@@ -66,9 +71,11 @@ The generic `daqconfig(dev; rate or dt, time or nsamples)` works too.
 * **Anti-aliasing.** The modules reduce their samples to the output rate **without** an
   anti-aliasing filter: a 30 Hz signal acquired at 25 Hz appears as a 5 Hz signal at full
   amplitude. The connector's lowpass is the only protection; set its cutoff well below half
-  the output rate, e.g. with QuantumX.jl's `set_filter(dev.devices[k], connector;
-  characteristic = :butterworth, freq = 10)` (at 25 Hz this suppressed a 60 Hz signal's alias
-  by 57 dB; a 10 Hz Bessel by 31 dB). A very low cutoff in turn limits the output rate.
+  the output rate, e.g. `set_filter(dev; characteristic = :butterworth, freq = 10)` for all
+  channels (at 25 Hz this suppressed a 60 Hz signal's alias by 57 dB; a 10 Hz Bessel by
+  31 dB). A very low cutoff in turn limits the output rate (0.5 Hz: at most 300 Hz):
+  `set_filter` then writes the rate requested in `daqconfigdev` again and updates the
+  configuration to the actual rate; raising the cutoff later brings the requested rate back.
   Filter delays are not corrected in the time stamps, so channels compared in time need the
   same filter.
 * **Synchronization.** With several modules, one must be the sync master (`SyncStatus` SYNCMASTER,

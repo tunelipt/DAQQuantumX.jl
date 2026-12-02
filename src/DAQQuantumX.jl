@@ -7,17 +7,17 @@ built on [QuantumX.jl](https://github.com/tunelipt/QuantumX.jl).
 A [`DaqQuantumX`](@ref) device acquires selected connectors of one or more modules at a
 common output rate. Several modules are started together and their data aligned by time
 stamp (the modules must be synchronized, e.g. FireWire: one `SYNCMASTER`, the others `SLAVE`).
-Sensors, scaling and filters of the connectors are configured elsewhere; this package only
-sets the output rate.
+Sensors and scaling of the connectors are configured elsewhere (e.g. QuantumX's `set_sensor`);
+this package sets the output rate and, with [`set_filter`](@ref), the filters.
 """
 module DAQQuantumX
 
 using Dates
 using DAQCore
 import QuantumX
-import QuantumX: QXDevice, PARVIEW_CONNECTORPARAM, PARVIEW_SYSPARAM, signal_path
+import QuantumX: QXDevice, PARVIEW_CONNECTORPARAM, PARVIEW_SYSPARAM, signal_path, set_filter
 
-export DaqQuantumX, sync_status, analog_connectors
+export DaqQuantumX, sync_status, analog_connectors, set_filter
 export daqaddinput, daqconfig, daqconfigdev, daqstart, daqread, daqacquire, daqstop,
        isreading, samplesread, numchannels, daqchannels, daqunits, devname, devtype
 
@@ -270,6 +270,7 @@ function DAQCore.daqconfigdev(dev::DaqQuantumX; rate::Real = 2400, time::Real = 
     time >= 0 || throw(ArgumentError("time must be >= 0"))
     numchannels(dev) > 0 || error("no channels selected (daqaddinput)")
     fs = _setrate!(dev, rate)
+    fparam!(dev.config, "reqrate", Float64(rate))   # requested; `set_filter` tries it again
     fparam!(dev.config, "rate", fs)
     fparam!(dev.config, "time", time)
     iparam!(dev.config, "nsamples", round(Int, time * fs))
@@ -296,6 +297,66 @@ function DAQCore.daqconfig(dev::DaqQuantumX; kw...)
         daqconfigdev(dev; rate, time = get(kw, :time, 10))
     end
     return nothing
+end
+
+# indices of the selected channels given by name or number (`nothing`: all)
+_chanindices(dev::DaqQuantumX, ::Nothing) = collect(1:numchannels(dev))
+_chanindices(dev::DaqQuantumX, ch::Union{Integer,AbstractString}) = _chanindices(dev, [ch])
+function _chanindices(dev::DaqQuantumX, chs)
+    names, n = daqchannels(dev), numchannels(dev)
+    idx = map(collect(chs)) do ch
+        if ch isa AbstractString
+            i = findfirst(==(ch), names)
+            i === nothing && throw(ArgumentError("no channel \"$ch\" (channels: $(join(names, ", ")))"))
+            i
+        else
+            1 <= ch <= n || throw(ArgumentError("channel number $ch out of 1..$n"))
+            Int(ch)
+        end
+    end
+    return unique!(idx)
+end
+
+"""
+    set_filter(dev::DaqQuantumX, channels = nothing; type = :lowpass, characteristic = nothing,
+               freq = nothing) -> Vector{stSignalParams}
+
+Set the filter of the selected channels (`nothing`: all; or channel names/numbers) with
+QuantumX's `set_filter` and return the signal parameters read back. `type` is `:lowpass`,
+`:highpass` or `:off`; `characteristic` `:bessel` or `:butterworth`; `freq` the cutoff in Hz
+(`nothing` keeps the current value).
+
+The modules reduce the samples to the output rate without anti-aliasing, so for a clean
+signal choose a lowpass cutoff well below half the output rate. A low cutoff may lower the
+output rate; if the device is configured ([`daqconfigdev`](@ref)), the rate requested there
+is written again and read back, and the configuration is updated to the actual rate (with a
+warning if it is lower). Raising the cutoff later brings the requested rate back.
+Filters delay the signal and the time stamps are not corrected: use the same filter on
+channels that are compared in time.
+
+```julia
+set_filter(dev; characteristic = :butterworth, freq = 100)    # all channels
+set_filter(dev, ["u1", "u2"]; type = :off)
+```
+"""
+function set_filter(dev::DaqQuantumX, channels = nothing; kw...)
+    isreading(dev) && error("cannot change filters while reading")
+    numchannels(dev) > 0 || error("no channels selected (daqaddinput)")
+    idx = _chanindices(dev, channels)
+    phys = dev.chans.physchans
+    for i in idx
+        set_filter(dev.devices[phys[i][1]], phys[i][2]; kw...)
+    end
+    dev.tchanged = time()             # let the modules settle before the next start
+    if fhaskey(dev.config, "rate")
+        rate = fparam(dev.config, fhaskey(dev.config, "reqrate") ? "reqrate" : "rate")
+        fs = _setrate!(dev, rate)
+        if fs != fparam(dev.config, "rate")
+            fparam!(dev.config, "rate", fs)
+            iparam!(dev.config, "nsamples", round(Int, fparam(dev.config, "time") * fs))
+        end
+    end
+    return [_signal_params(dev.devices[phys[i][1]], phys[i][2]) for i in idx]
 end
 
 # Write the output rate to all selected connectors and read it back. On a module, rates are

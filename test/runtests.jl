@@ -27,6 +27,20 @@ const D = DAQQuantumX
         @test 24 * (D._blocksize(19200, 24) + 24) <= D.MAX_BYTES_PER_MODULE
     end
 
+    @testset "channel selection" begin
+        # device without modules (fields only), three channels on module 1
+        dev = DaqQuantumX("x", "QuantumX", D.QXDevice[], 1,
+                          DaqChannels(["a", "b", "c"], [(1, 1), (1, 2), (1, 5)]), ["V", "V", "V"],
+                          DaqConfig(), DaqTask(), Vector{Float32}[], UInt64[], 0, 0.0)
+        @test D._chanindices(dev, nothing) == [1, 2, 3]
+        @test D._chanindices(dev, "c") == [3]
+        @test D._chanindices(dev, ["b", 1, "b"]) == [2, 1]
+        @test D._chanindices(dev, 2:3) == [2, 3]
+        @test_throws ArgumentError D._chanindices(dev, "d")
+        @test_throws ArgumentError D._chanindices(dev, 4)
+        @test set_filter === D.QuantumX.set_filter                     # one function, no name clash
+    end
+
     if haskey(ENV, "QUANTUMX_TEST_IPS") && !isempty(ENV["QUANTUMX_TEST_IPS"])
         include("hardware.jl")
     end
