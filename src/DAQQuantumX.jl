@@ -7,17 +7,17 @@ built on [QuantumX.jl](https://github.com/tunelipt/QuantumX.jl).
 A [`DaqQuantumX`](@ref) device acquires selected connectors of one or more modules at a
 common output rate. Several modules are started together and their data aligned by time
 stamp (the modules must be synchronized, e.g. FireWire: one `SYNCMASTER`, the others `SLAVE`).
-Besides the output rate ([`daqconfigdev`](@ref)), the filters and sensors of the selected
-channels can be set with [`set_filter`](@ref) and [`set_sensor`](@ref).
+Besides the output rate ([`daqconfigdev`](@ref)), the filters, sensors and zero of the selected
+channels can be set with [`set_filter`](@ref), [`set_sensor`](@ref) and [`set_zero`](@ref).
 """
 module DAQQuantumX
 
 using Dates
 using DAQCore
 import QuantumX
-import QuantumX: QXDevice, PARVIEW_CONNECTORPARAM, PARVIEW_SYSPARAM, signal_path, set_filter, set_sensor
+import QuantumX: QXDevice, PARVIEW_CONNECTORPARAM, PARVIEW_SYSPARAM, signal_path, set_filter, set_sensor, set_zero
 
-export DaqQuantumX, sync_status, analog_connectors, set_filter, set_sensor
+export DaqQuantumX, sync_status, analog_connectors, set_filter, set_sensor, set_zero
 export daqaddinput, daqconfig, daqconfigdev, daqstart, daqread, daqacquire, daqstop,
        isreading, samplesread, numchannels, daqchannels, daqunits, devname, devtype
 
@@ -384,6 +384,45 @@ function set_sensor(dev::DaqQuantumX, channels = nothing; kw...)
     end
     _reapply_rate!(dev)
     return sensors
+end
+
+"""
+    set_zero(dev::DaqQuantumX, channels = nothing; target = nothing) -> Vector{Float64}
+
+Zero (tare) the selected channels (`nothing`: all; or channel names/numbers) with QuantumX's
+`set_zero`: the module stores the current value as offset, so the channel then reads 0, or
+`target` (one value for all channels, or one per selected channel). Returns the zero offsets
+the modules stored (physical units, subtracted from the scaled value).
+
+The offset belongs to the current scaling: zero again after changing a channel's sensor type,
+scaling or unit. To undo, save the connectors first with `QuantumX.channel_xml` and write them
+back with `QuantumX.restore_channel`.
+
+```julia
+set_zero(dev)                          # all channels read 0 now
+set_zero(dev, ["f1", "f2"]; target = [0, 9.81])
+```
+"""
+function set_zero(dev::DaqQuantumX, channels = nothing; target = nothing)
+    isreading(dev) && error("cannot zero while reading")
+    numchannels(dev) > 0 || error("no channels selected (daqaddinput)")
+    idx = _chanindices(dev, channels)
+    targets = target === nothing ? fill(nothing, length(idx)) :
+              target isa Real ? fill(target, length(idx)) : collect(target)
+    length(targets) == length(idx) ||
+        throw(ArgumentError("$(length(idx)) channels but $(length(targets)) targets"))
+    phys = dev.chans.physchans
+    for (i, t) in zip(idx, targets)
+        k, c = phys[i]
+        set_zero(dev.devices[k], c; target = t)
+    end
+    return [_zero_offset(dev.devices[phys[i][1]], phys[i][2]) for i in idx]
+end
+
+# zero offset of a connector (physical units), from its channel XML
+function _zero_offset(d::QXDevice, c)
+    m = match(r"<ZeroOffset>.*?<Offset>([^<]*)</Offset>"s, QuantumX.channel_xml(d, c))
+    return m === nothing ? 0.0 : something(tryparse(Float64, m[1]), 0.0)
 end
 
 # After a filter or sensor change: let the modules settle before the next start, write the

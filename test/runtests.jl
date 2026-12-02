@@ -40,6 +40,7 @@ const D = DAQQuantumX
         @test_throws ArgumentError D._chanindices(dev, 4)
         @test set_filter === D.QuantumX.set_filter                     # one function, no name clash
         @test set_sensor === D.QuantumX.set_sensor
+        @test set_zero === D.QuantumX.set_zero
     end
 
     if haskey(ENV, "QUANTUMX_TEST_IPS") && !isempty(ENV["QUANTUMX_TEST_IPS"])
