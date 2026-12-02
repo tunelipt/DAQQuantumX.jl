@@ -7,17 +7,17 @@ built on [QuantumX.jl](https://github.com/tunelipt/QuantumX.jl).
 A [`DaqQuantumX`](@ref) device acquires selected connectors of one or more modules at a
 common output rate. Several modules are started together and their data aligned by time
 stamp (the modules must be synchronized, e.g. FireWire: one `SYNCMASTER`, the others `SLAVE`).
-Sensors and scaling of the connectors are configured elsewhere (e.g. QuantumX's `set_sensor`);
-this package sets the output rate and, with [`set_filter`](@ref), the filters.
+Besides the output rate ([`daqconfigdev`](@ref)), the filters and sensors of the selected
+channels can be set with [`set_filter`](@ref) and [`set_sensor`](@ref).
 """
 module DAQQuantumX
 
 using Dates
 using DAQCore
 import QuantumX
-import QuantumX: QXDevice, PARVIEW_CONNECTORPARAM, PARVIEW_SYSPARAM, signal_path, set_filter
+import QuantumX: QXDevice, PARVIEW_CONNECTORPARAM, PARVIEW_SYSPARAM, signal_path, set_filter, set_sensor
 
-export DaqQuantumX, sync_status, analog_connectors, set_filter
+export DaqQuantumX, sync_status, analog_connectors, set_filter, set_sensor
 export daqaddinput, daqconfig, daqconfigdev, daqstart, daqread, daqacquire, daqstop,
        isreading, samplesread, numchannels, daqchannels, daqunits, devname, devtype
 
@@ -347,16 +347,58 @@ function set_filter(dev::DaqQuantumX, channels = nothing; kw...)
     for i in idx
         set_filter(dev.devices[phys[i][1]], phys[i][2]; kw...)
     end
-    dev.tchanged = time()             # let the modules settle before the next start
-    if fhaskey(dev.config, "rate")
-        rate = fparam(dev.config, fhaskey(dev.config, "reqrate") ? "reqrate" : "rate")
-        fs = _setrate!(dev, rate)
-        if fs != fparam(dev.config, "rate")
-            fparam!(dev.config, "rate", fs)
-            iparam!(dev.config, "nsamples", round(Int, fparam(dev.config, "time") * fs))
-        end
-    end
+    _reapply_rate!(dev)
     return [_signal_params(dev.devices[phys[i][1]], phys[i][2]) for i in idx]
+end
+
+"""
+    set_sensor(dev::DaqQuantumX, channels = nothing; type, range, excitation, bridge, wiring,
+               tc, pt, scale, unit) -> Vector{stSensor}
+
+Change the sensor settings of the selected channels (`nothing`: all; or channel names/numbers)
+with QuantumX's `set_sensor` (see there for the keywords) and return the settings read back.
+Only the given keywords change. The module rounds ranges up and keeps values it does not
+support; every difference is reported in a warning. The channel units ([`daqunits`](@ref))
+are updated, and the output rate is checked as in [`set_filter`](@ref).
+
+A zero offset (`QuantumX.set_zero`) is kept in the old physical units and subtracted after the
+new scaling, so zero the channels again after changing type, scaling or unit (warned). To go
+back, save the connectors first with `QuantumX.channel_xml` and write them back with
+`QuantumX.restore_channel`.
+
+```julia
+set_sensor(dev; type = :bridge, bridge = :full, excitation = 2.5, wiring = 6, range = 5)
+set_sensor(dev, "p1"; scale = (0 => 0, 10 => 250), unit = "bar")
+```
+"""
+function set_sensor(dev::DaqQuantumX, channels = nothing; kw...)
+    isreading(dev) && error("cannot change sensors while reading")
+    numchannels(dev) > 0 || error("no channels selected (daqaddinput)")
+    idx = _chanindices(dev, channels)
+    phys = dev.chans.physchans
+    sensors = map(idx) do i
+        k, c = phys[i]
+        s = set_sensor(dev.devices[k], c; kw...)
+        dev.units[i] = _unit(_signal_params(dev.devices[k], c))
+        s
+    end
+    _reapply_rate!(dev)
+    return sensors
+end
+
+# After a filter or sensor change: let the modules settle before the next start, write the
+# rate requested in `daqconfigdev` again (the change may have lowered it) and keep the
+# configuration at the actual rate.
+function _reapply_rate!(dev::DaqQuantumX)
+    dev.tchanged = time()
+    fhaskey(dev.config, "rate") || return nothing
+    rate = fparam(dev.config, fhaskey(dev.config, "reqrate") ? "reqrate" : "rate")
+    fs = _setrate!(dev, rate)
+    if fs != fparam(dev.config, "rate")
+        fparam!(dev.config, "rate", fs)
+        iparam!(dev.config, "nsamples", round(Int, fparam(dev.config, "time") * fs))
+    end
+    return nothing
 end
 
 # Write the output rate to all selected connectors and read it back. On a module, rates are
