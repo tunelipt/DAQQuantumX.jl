@@ -6,8 +6,8 @@ modules, built on [QuantumX.jl](https://github.com/tunelipt/QuantumX.jl).
 A `DaqQuantumX` device acquires selected connectors of one or more QuantumX modules at a common
 output rate. Several modules start together and their data are aligned by time stamp.
 The output rate, filters, sensors and zero of the selected channels can be set from here
-(`daqconfigdev`, `set_filter`, `set_sensor`, `set_zero`); other settings with QuantumX.jl or
-HBM's catman/QuantumX Assistant.
+(`daqconfigdev`, `set_filter`, `set_sensor`, `set_zero`), and their connector LEDs blinked
+(`flash_led`, `set_led_mode`); other settings with QuantumX.jl or HBM's catman/QuantumX Assistant.
 
 ## Requirements
 
@@ -51,6 +51,10 @@ set_sensor(dev, ["u1", "u2"]; type = :voltage, range = 10)
 # zero (tare) all channels or selected ones; returns the stored offsets
 set_zero(dev)
 set_zero(dev, ["force"]; target = 9.81)
+
+# find the connectors: blink their LEDs (all channels or selected ones)
+flash_led(dev, "force"; color = :red, duration = 10)
+set_led_mode(dev, ["u1", "u2"], :orange); set_led_mode(dev, :normal)
 
 X = daqacquire(dev)          # blocks; MeasData with a channels × samples Matrix{Float32}
 X["u1"], samplingrate(X), daqtime(X), daqunits(dev)

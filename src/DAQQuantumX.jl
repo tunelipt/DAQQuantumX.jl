@@ -8,16 +8,18 @@ A [`DaqQuantumX`](@ref) device acquires selected connectors of one or more modul
 common output rate. Several modules are started together and their data aligned by time
 stamp (the modules must be synchronized, e.g. FireWire: one `SYNCMASTER`, the others `SLAVE`).
 Besides the output rate ([`daqconfigdev`](@ref)), the filters, sensors and zero of the selected
-channels can be set with [`set_filter`](@ref), [`set_sensor`](@ref) and [`set_zero`](@ref).
+channels can be set with [`set_filter`](@ref), [`set_sensor`](@ref) and [`set_zero`](@ref);
+[`flash_led`](@ref) and [`set_led_mode`](@ref) blink their connector LEDs.
 """
 module DAQQuantumX
 
 using Dates
 using DAQCore
 import QuantumX
-import QuantumX: QXDevice, PARVIEW_CONNECTORPARAM, PARVIEW_SYSPARAM, signal_path, set_filter, set_sensor, set_zero
+import QuantumX: QXDevice, PARVIEW_CONNECTORPARAM, PARVIEW_SYSPARAM, signal_path, set_filter, set_sensor, set_zero,
+               set_led_mode, flash_led
 
-export DaqQuantumX, sync_status, analog_connectors, set_filter, set_sensor, set_zero
+export DaqQuantumX, sync_status, analog_connectors, set_filter, set_sensor, set_zero, set_led_mode, flash_led
 export daqaddinput, daqconfig, daqconfigdev, daqstart, daqread, daqacquire, daqstop,
        isreading, samplesread, numchannels, daqchannels, daqunits, devname, devtype
 
@@ -417,6 +419,70 @@ function set_zero(dev::DaqQuantumX, channels = nothing; target = nothing)
         set_zero(dev.devices[k], c; target = t)
     end
     return [_zero_offset(dev.devices[phys[i][1]], phys[i][2]) for i in idx]
+end
+
+"""
+    set_led_mode(dev::DaqQuantumX, [channels,] mode)
+
+Set the connector LEDs of the selected channels (all, or channel names/numbers) with
+QuantumX's `set_led_mode`: `mode` is `:green`, `:orange` or `:red` (blinking) or `:normal`
+(the LED shows the status again). The LEDs blink until they are set back to `:normal`, even
+after the device is closed; see [`flash_led`](@ref).
+
+```julia
+set_led_mode(dev, ["f1", "f2"], :orange)
+set_led_mode(dev, :normal)              # all channels
+```
+"""
+set_led_mode(dev::DaqQuantumX, mode::Union{Symbol,Integer}) = set_led_mode(dev, nothing, mode)
+function set_led_mode(dev::DaqQuantumX, channels, mode::Union{Symbol,Integer})
+    isreading(dev) && error("cannot set LEDs while reading")
+    numchannels(dev) > 0 || error("no channels selected (daqaddinput)")
+    QuantumX._led_mode(mode)    # check before touching any LED
+    phys = dev.chans.physchans
+    for i in _chanindices(dev, channels)
+        set_led_mode(dev.devices[phys[i][1]], phys[i][2], mode)
+    end
+    return nothing
+end
+
+"""
+    flash_led(dev::DaqQuantumX, channels = nothing; color = :green, duration = 5)
+
+Make the connector LEDs of the selected channels (all, or channel names/numbers) blink
+together for `duration` seconds, then set them back to `:normal`, e.g. to find which
+connector a channel is. `color` is `:green`, `:orange` or `:red`. The LEDs are reset even if
+the wait is interrupted (Ctrl-C).
+
+```julia
+flash_led(dev, "force")
+flash_led(dev; color = :red, duration = 10)
+```
+"""
+function flash_led(dev::DaqQuantumX, channels = nothing; color::Symbol = :green, duration::Real = 5)
+    isreading(dev) && error("cannot set LEDs while reading")
+    numchannels(dev) > 0 || error("no channels selected (daqaddinput)")
+    color === :normal && throw(ArgumentError("color must be :green, :orange or :red"))
+    mode = QuantumX._led_mode(color)
+    phys = dev.chans.physchans
+    leds = [phys[i] for i in _chanindices(dev, channels)]
+    done = eltype(leds)[]
+    try
+        for (k, c) in leds
+            set_led_mode(dev.devices[k], c, mode)
+            push!(done, (k, c))
+        end
+        sleep(duration)
+    finally
+        for (k, c) in done
+            try
+                set_led_mode(dev.devices[k], c, :normal)
+            catch e
+                @warn "could not reset LED of connector $c on $(dev.devices[k].ip)" exception = e
+            end
+        end
+    end
+    return nothing
 end
 
 # zero offset of a connector (physical units), from its channel XML

@@ -41,6 +41,11 @@ const D = DAQQuantumX
         @test set_filter === D.QuantumX.set_filter                     # one function, no name clash
         @test set_sensor === D.QuantumX.set_sensor
         @test set_zero === D.QuantumX.set_zero
+        @test set_led_mode === D.QuantumX.set_led_mode
+        @test flash_led === D.QuantumX.flash_led
+        @test_throws ArgumentError set_led_mode(dev, :purple)            # checked before any module call
+        @test_throws ArgumentError set_led_mode(dev, "d", :green)
+        @test_throws ArgumentError flash_led(dev; color = :normal)
     end
 
     if haskey(ENV, "QUANTUMX_TEST_IPS") && !isempty(ENV["QUANTUMX_TEST_IPS"])
