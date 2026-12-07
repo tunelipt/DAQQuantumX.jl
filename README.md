@@ -88,6 +88,42 @@ The generic `daqconfig(dev; rate or dt, time or nsamples)` works too.
 `daqpeek(dev, k)` returns the samples `k:samplesread(dev)` while an acquisition runs (and after
 it), `daqpeek(dev)` the latest sample of each channel.
 
+## Anti-aliasing
+
+The modules reduce their samples to the output rate **without** an anti-aliasing filter: they
+drop samples, so a 30 Hz sine acquired at 25 Hz appears as a 5 Hz sine at full amplitude. The
+connector's own filter is the only protection; for anti-aliasing alone use a **lowpass** (not
+`:highpass`, which removes the DC part, nor `:off`) with its cutoff well below half the output rate,
+the same on all channels:
+
+```julia
+daqconfigdev(dev; rate = 600, time = 10)
+set_filter(dev; type = :lowpass, characteristic = :butterworth, freq = 120)   # ≈ rate/5
+channel_info(dev)            # "rate" and "filter" of each channel as the module took them
+```
+
+* **Characteristic.** Butterworth cuts off more sharply and is the better anti-aliasing filter.
+  Bessel keeps the signal's shape (no overshoot, constant delay) but rolls off slowly and needs a
+  lower cutoff. Measured at 25 Hz output rate, the alias (at 10 Hz) of a 60 Hz mains hum:
+
+  | lowpass                       | alias amplitude    |
+  |-------------------------------|--------------------|
+  | Bessel 2000 Hz (≈ no filter)  | 0.284 V            |
+  | Bessel 10 Hz                  | 0.0076 V (−31 dB)  |
+  | Butterworth 10 Hz             | 0.0004 V (−57 dB)  |
+  | Butterworth 5 Hz              | not visible        |
+
+* **Cutoff.** As a rule of thumb about rate/4 to rate/5 for Butterworth and rate/10 for Bessel. The
+  filter order is not known, so the suppression just above half the output rate was not measured:
+  if your disturbances are known, check their alias in a test acquisition.
+* **Rate and cutoff.** A very low cutoff limits the output rate (0.5 Hz: at most 300 Hz). The order
+  of the calls does not matter: `set_filter` writes the rate requested in `daqconfigdev` again and
+  updates the configuration to the actual rate (with a warning); raising the cutoff later brings the
+  requested rate back.
+* **Same filter on all channels.** Filters delay the signal (5 Hz Bessel: ≈ 39 ms) and the time
+  stamps are not corrected, so channels compared in time need identical filters —
+  `set_filter(dev; …)` without channels sets them all.
+
 ## Live view
 
 GLMakie does not work in 32-bit Julia (its OpenGL calls use the wrong calling convention there and
@@ -155,16 +191,8 @@ daqconfigdev(dev; rate = 2400, time = 10); X = daqacquire(dev)
   is thrown if the connectors end up at different rates. Rates are not restored afterwards.
   After a rate change, `daqstart` waits until 2 s have passed: started right after a rate was
   lowered, a module rejected the start time (`ERR_DAQ_TRIGTIME`) or rebooted.
-* **Anti-aliasing.** The modules reduce their samples to the output rate **without** an
-  anti-aliasing filter: a 30 Hz signal acquired at 25 Hz appears as a 5 Hz signal at full
-  amplitude. The connector's lowpass is the only protection; set its cutoff well below half
-  the output rate, e.g. `set_filter(dev; characteristic = :butterworth, freq = 10)` for all
-  channels (at 25 Hz this suppressed a 60 Hz signal's alias by 57 dB; a 10 Hz Bessel by
-  31 dB). A very low cutoff in turn limits the output rate (0.5 Hz: at most 300 Hz):
-  `set_filter` then writes the rate requested in `daqconfigdev` again and updates the
-  configuration to the actual rate; raising the cutoff later brings the requested rate back.
-  Filter delays are not corrected in the time stamps, so channels compared in time need the
-  same filter.
+* **Anti-aliasing.** The modules do not filter when they reduce to the output rate; the
+  connector's lowpass is the only protection, see [Anti-aliasing](#anti-aliasing).
 * **Synchronization.** With several modules, one must be the sync master (`SyncStatus` SYNCMASTER,
   e.g. FireWire) and the others slaves; otherwise a warning is printed and the data are only roughly
   aligned. All modules are subscribed with the master's current time as start time, and the channels
