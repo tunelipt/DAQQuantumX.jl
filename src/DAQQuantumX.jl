@@ -19,7 +19,7 @@ import QuantumX
 import QuantumX: QXDevice, PARVIEW_CONNECTORPARAM, PARVIEW_SYSPARAM, signal_path, set_filter, set_sensor, set_zero,
                set_led_mode, flash_led
 
-export DaqQuantumX, sync_status, analog_connectors, set_filter, set_sensor, set_zero, set_led_mode, flash_led
+export DaqQuantumX, sync_status, analog_connectors, module_info, channel_info, set_filter, set_sensor, set_zero, set_led_mode, flash_led
 export daqaddinput, daqconfig, daqconfigdev, daqstart, daqread, daqacquire, daqstop,
        isreading, samplesread, numchannels, daqchannels, daqunits, devname, devtype, daqpeek
 
@@ -486,9 +486,124 @@ function flash_led(dev::DaqQuantumX, channels = nothing; color::Symbol = :green,
 end
 
 # zero offset of a connector (physical units), from its channel XML
-function _zero_offset(d::QXDevice, c)
-    m = match(r"<ZeroOffset>.*?<Offset>([^<]*)</Offset>"s, QuantumX.channel_xml(d, c))
+_zero_offset(d::QXDevice, c) = _zero_offset(QuantumX.channel_xml(d, c))
+function _zero_offset(xml::AbstractString)
+    m = match(r"<ZeroOffset>.*?<Offset>([^<]*)</Offset>"s, xml)
     return m === nothing ? 0.0 : something(tryparse(Float64, m[1]), 0.0)
+end
+
+# ------------------------------------------------------------------ information
+
+"""
+    module_info(dev::DaqQuantumX) -> Vector{NamedTuple}
+
+The modules of the device: `ip`, `master` (sync master of the device), `sync` (`SyncStatus`)
+and `analog` (connectors in analog input mode).
+"""
+module_info(dev::DaqQuantumX) =
+    [(ip = d.ip, master = k == dev.master, sync = sync_status(d), analog = analog_connectors(d))
+     for (k, d) in enumerate(dev.devices)]
+
+"""
+    channel_info(dev::DaqQuantumX, channel) -> Dict{String,Any}
+    channel_info(dev::DaqQuantumX, channels = nothing) -> Vector{Dict{String,Any}}
+
+Configuration of a channel (name or number), or of the selected channels (`nothing`: all), as
+read from the modules (one request per channel):
+
+* `"name"`, `"module"` (IP address), `"connector"`, `"label"` (the module's channel name),
+  `"unit"`, `"rate"` (output rate, Hz), `"zero"` (zero offset, subtracted after scaling)
+* `"sensor"`: `"type"` (`"voltage"`, `"current"`, `"bridge"`, `"thermocouple"`, `"pt"`,
+  `"potentiometer"`, …), `"range"`, `"unit"`, `"scaling"` (`"zerospan"`, `"gain"`,
+  `"internal"`, …) and, where they apply, `"excitation"` (V), `"bridge"` (`"full"`, `"half"`,
+  `"quarter"`), `"wiring"`, `"tc"`, `"pt"`, `"supply"`, `"name"` (sensor name);
+  for ZeroSpan `"scale"` = `[[e1, p1], [e2, p2]]` (two points of the line, as `scale` of
+  `set_sensor`), for Gain `"m"` and `"b"` as stored in the module
+* `"filter"`: `"type"` (`"off"`, `"lowpass"`, `"highpass"`) and, unless off,
+  `"characteristic"` (`"bessel"`, `"butterworth"`) and `"freq"` (cutoff, Hz)
+
+The names and values follow the keywords of [`set_sensor`](@ref) and [`set_filter`](@ref).
+Plain values only, so the result can be stored with the data (JSON, HDF5, …).
+"""
+function channel_info(dev::DaqQuantumX, channels = nothing)
+    numchannels(dev) > 0 || error("no channels selected (daqaddinput)")
+    idx = _chanindices(dev, channels)
+    info = [_channel_info(dev, i) for i in idx]
+    return channels isa Union{Integer,AbstractString} ? only(info) : info
+end
+
+const _XMLHEAD = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>"
+_section(xml, tag) = (m = match(Regex("<$tag[ >].*</$tag>", "s"), xml); m === nothing ? nothing : _XMLHEAD * m.match)
+_tag(xml, tag) = (m = match(Regex("<$tag>([^<]*)</$tag>"), xml); m === nothing ? nothing : m[1])
+_tagnum(xml, tag) = (s = _tag(xml, tag); s === nothing ? nothing : tryparse(Float64, s))
+# name of an enum value in one of QuantumX's name tables (e.g. BRIDGETYPE_FULL -> "full")
+_name(table, x) = (k = findfirst(==(x), table); k === nothing ? nothing : String(k))
+_usrunit(code, usr) = (u = QuantumX.cstring(usr); isempty(u) ? QuantumX.unit_name(code) : u)
+
+function _channel_info(dev::DaqQuantumX, i::Integer)
+    k, c = dev.chans.physchans[i]
+    d = dev.devices[k]
+    info = _xml_info(QuantumX.channel_xml(d, c))
+    info["name"], info["module"], info["connector"] = daqchannels(dev)[i], d.ip, Int(c)
+    return info
+end
+
+# configuration from a connector's channel XML (`QuantumX.channel_xml`)
+function _xml_info(xml::AbstractString)
+    sxml = _section(xml, "Sensor")
+    s = QuantumX.parse_xml(QuantumX.stSensor, sxml)
+    p = QuantumX.parse_xml(QuantumX.stSignalParams, _section(xml, "SyncSignal"))
+    return Dict{String,Any}("label" => something(_tag(xml, "ChannelName"), ""), "unit" => _unit(p),
+                            "rate" => p.OutputRate, "zero" => _zero_offset(xml),
+                            "sensor" => _sensor_info(s, sxml), "filter" => _filter_info(p))
+end
+
+function _sensor_info(s, sxml)
+    Q = QuantumX
+    T = s.Type
+    info = Dict{String,Any}(
+        "type" => something(_name(Q.SENSOR_TYPES, T), lowercase(replace(string(T), "SENSOR" => ""))),
+        "unit" => _usrunit(s.PhysUnit, s.PhysUnitUsr))
+    s.MaxElecVal < 1e99 && (info["range"] = s.MaxElecVal)    # (Pt sensors report 1e100)
+    wiring(w) = w == Q.WIRING_UNKNOWN ? nothing : Int(w)
+    opt!(key, v) = v === nothing || (info[key] = v)
+    if T == Q.BRIDGESENSOR || T == Q.INDBRIDGESENSOR
+        b = T == Q.BRIDGESENSOR ? s.Bridge : s.IndBridge
+        info["excitation"] = b.ExcitAmpl
+        opt!("bridge", _name(Q.BRIDGE_TYPES, b.BridgeType))
+        opt!("wiring", wiring(b.Wiring))
+    elseif T == Q.THERMOCOUPLE
+        opt!("tc", _name(Q.TC_TYPES, s.ThermoCouple.Type))
+    elseif T == Q.PTSENSOR
+        opt!("pt", get(Dict(Q.PTTYPE_10 => 10, Q.PTTYPE_100 => 100, Q.PTTYPE_500 => 500, Q.PTTYPE_1000 => 1000),
+                       s.Pt.Type, nothing))
+        opt!("wiring", wiring(s.Pt.Wiring))
+    elseif T == Q.POTISENSOR
+        info["resistance"] = s.Poti.Resistance
+        opt!("wiring", wiring(s.Poti.Wiring))
+    end
+    s.Supply > 0 && (info["supply"] = s.Supply)
+    name = Q.cstring(s.Identification.SensorName)
+    isempty(name) || (info["name"] = name)
+    # scaling from the XML (HBM_XUTIL_ParseSensor does not know Gain)
+    m = match(r"<Scalingtype choice=\"([^\"]+)\">(.*?)</Scalingtype>"s, sxml)
+    info["scaling"] = m === nothing ? "unknown" : lowercase(m[1])
+    if info["scaling"] == "zerospan"
+        e0, es, ps = _tagnum(m[2], "ElecZero"), _tagnum(m[2], "ElecSpan"), _tagnum(m[2], "PhysSpan")
+        nothing in (e0, es, ps) || (info["scale"] = [[e0, 0.0], [e0 + es, ps]])
+    elseif info["scaling"] == "gain"
+        opt!("m", _tagnum(m[2], "m"))
+        opt!("b", _tagnum(m[2], "b"))
+    end
+    return info
+end
+
+function _filter_info(p)
+    Q = QuantumX
+    t = something(_name(Q.FILTER_TYPES, p.FilterType), "unknown")
+    t == "off" && return Dict{String,Any}("type" => t)
+    return Dict{String,Any}("type" => t, "freq" => p.FiltFreq,
+                            "characteristic" => something(_name(Q.FILTER_CHARACTS, p.FiltCharact), "unknown"))
 end
 
 # After a filter or sensor change: let the modules settle before the next start, write the

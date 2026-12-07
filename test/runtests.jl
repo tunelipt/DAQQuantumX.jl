@@ -61,12 +61,44 @@ const D = DAQQuantumX
         @test_throws ArgumentError daqpeek(dev, 0)
     end
 
+    @testset "channel_info from XML" begin
+        # channel XML as read from MX840 connectors (2026-12-07), signal part varied
+        head = """<?xml version="1.0" encoding="UTF-8"?>"""
+        ident = "<Identification><SensorId></SensorId><SensorName></SensorName><ManuName></ManuName><SerialNumber></SerialNumber><TypeName></TypeName><CalDate></CalDate><CalInitials></CalInitials><CalPeriod>0</CalPeriod><Location></Location><UserDefId></UserDefId></Identification>"
+        teds = "<TedsOptions><UseTeds>2</UseTeds><ParseTeds>0</ParseTeds><BinData></BinData></TedsOptions><Supply>0.000000</Supply>"
+        chan(sensor, signal, offset, name) = head * "<AnalogInChannel><Sensor>$ident$sensor</Sensor>$signal" *
+            "<ZeroOffset><Target>0.000000</Target><Offset>$offset</Offset></ZeroOffset><ChannelName>$name</ChannelName></AnalogInChannel>"
+        off(unit) = """<SyncSignal address="1"><SignalName></SignalName><OutputRate>19200.000000</OutputRate><FilterType choice="Off"><Off></Off></FilterType><Decimals>4</Decimals><OutputUnit>$unit</OutputUnit><OutputUnitUsr></OutputUnitUsr><IsoTransmit>0</IsoTransmit></SyncSignal>"""
+        lowpass = """<SyncSignal address="1"><OutputRate>600.000000</OutputRate><FilterType choice="Lowpass"><Lowpass><FiltCharact>2</FiltCharact><FiltFreq>10.000000</FiltFreq></Lowpass></FilterType><Decimals>4</Decimals><OutputUnit>1100</OutputUnit></SyncSignal>"""
+        bridge = """<Sensortype choice="Bridge"><Bridge><MaxElectrical>5.000000</MaxElectrical><ExciteAmpl>2.500000</ExciteAmpl><ExciteFreq>0</ExciteFreq><Wiring>6</Wiring><BridgeType>4</BridgeType></Bridge></Sensortype>$teds<Scaling><Scalingtype choice="ZeroSpan"><ZeroSpan><ElecZero>0.000000</ElecZero><ElecSpan>2.000000</ElecSpan><PhysSpan>10.000000</PhysSpan></ZeroSpan></Scalingtype></Scaling><PhysUnit>400</PhysUnit><PhysUnitUsr></PhysUnitUsr>"""
+        x = D._xml_info(chan(bridge, off(400), "0.265718", "MX840_0_CH 8"))
+        @test x["label"] == "MX840_0_CH 8" && x["unit"] == "kg" && x["rate"] == 19200 && x["zero"] == 0.265718
+        @test x["sensor"] == Dict{String,Any}("type" => "bridge", "range" => 5.0, "unit" => "kg", "excitation" => 2.5,
+                                              "bridge" => "full", "wiring" => 6, "scaling" => "zerospan",
+                                              "scale" => [[0.0, 0.0], [2.0, 10.0]])
+        @test x["filter"] == Dict{String,Any}("type" => "off")
+        gain = """<Sensortype choice="Voltage"><Voltage><MaxElectrical>10.200000</MaxElectrical></Voltage></Sensortype>$teds<Scaling><Scalingtype choice="Gain"><Gain><m>2.000000</m><b>0.500000</b></Gain></Scalingtype></Scaling><PhysUnit>1100</PhysUnit><PhysUnitUsr>V</PhysUnitUsr>"""
+        x = D._xml_info(chan(gain, lowpass, "0.000000", ""))
+        @test x["sensor"] == Dict{String,Any}("type" => "voltage", "range" => 10.2, "unit" => "V", "scaling" => "gain",
+                                              "m" => 2.0, "b" => 0.5)
+        @test x["filter"] == Dict{String,Any}("type" => "lowpass", "characteristic" => "butterworth", "freq" => 10.0)
+        @test x["rate"] == 600 && x["zero"] == 0 && x["unit"] == "V"
+        pt = """<Sensortype choice="Pt"><Pt><PtType>1</PtType><Wiring>4</Wiring></Pt></Sensortype>$teds<Scaling><Scalingtype choice="Internal"><Internal></Internal></Scalingtype></Scaling><PhysUnit>701</PhysUnit><PhysUnitUsr></PhysUnitUsr>"""
+        x = D._xml_info(chan(pt, off(701), "0.000000", ""))
+        @test x["sensor"] == Dict{String,Any}("type" => "pt", "pt" => 100, "wiring" => 4, "unit" => "°C", "scaling" => "internal")
+        # plain values only: the server can send it
+        io = IOBuffer(); D.Server.writemsg(io, x); seekstart(io)
+        @test D.Server.readmsg(io) == x
+    end
+
     @testset "server (no modules)" begin
         S = D.Server
         # plain values: enums become symbols (invalid ones numbers), C strings strings
         Q = D.QuantumX
-        s = S._plain(Q.parse_xml(Q.stSensor, "<Sensor/>"))
-        @test s isa NamedTuple && s.Type === :BRIDGESENSOR && s.Bridge.BridgeType === Int64(0) && s.PhysUnitUsr == ""
+        # (ParseSensor keeps fields absent from the XML from the previous parse: use a full sensor)
+        s = S._plain(Q.parse_xml(Q.stSensor, """<?xml version="1.0" encoding="UTF-8"?><Sensor><Sensortype choice="Bridge"><Bridge><MaxElectrical>5.000000</MaxElectrical><ExciteAmpl>2.500000</ExciteAmpl><ExciteFreq>0</ExciteFreq><Wiring>6</Wiring><BridgeType>4</BridgeType></Bridge></Sensortype><Supply>0.000000</Supply><Scaling><Scalingtype choice="ZeroSpan"><ZeroSpan><ElecZero>0.000000</ElecZero><ElecSpan>2.000000</ElecSpan><PhysSpan>10.000000</PhysSpan></ZeroSpan></Scalingtype></Scaling><PhysUnit>400</PhysUnit><PhysUnitUsr></PhysUnitUsr></Sensor>"""))
+        @test s isa NamedTuple && s.Type === :BRIDGESENSOR && s.Bridge.BridgeType === :BRIDGETYPE_FULL && s.PhysUnitUsr == ""
+        @test S._plain(reinterpret(Q.LibQX.BridgeType, Int32(0))) === Int64(0)      # invalid enum value
         io = IOBuffer(); S.writemsg(io, (:ok, s, Tuple{Int64,String}[])); seekstart(io)
         @test S.readmsg(io)[2] == s
 

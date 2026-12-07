@@ -52,6 +52,11 @@ set_filter(dev, ["u1", "u2"]; type = :off)
 set_sensor(dev, "force"; scale = (0 => 0, 2 => 500), unit = "N")
 set_sensor(dev, ["u1", "u2"]; type = :voltage, range = 10)
 
+# configuration as read from the modules: one Dict{String,Any} per channel
+module_info(dev)             # ip, sync master, SyncStatus, analog connectors of each module
+info = channel_info(dev)     # e.g. info[1]["sensor"]["type"], info[1]["filter"]["freq"]
+channel_info(dev, "force")   # one channel: a Dict
+
 # zero (tare) all channels or selected ones; returns the stored offsets
 set_zero(dev)
 set_zero(dev, ["force"]; target = 9.81)

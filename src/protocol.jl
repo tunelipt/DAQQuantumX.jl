@@ -5,20 +5,22 @@
 # Frames: UInt64 payload length, then the payload: one value in the encoding below
 # (little endian, as on all x86/x64/ARM machines this runs on).
 #   request:  (op::Symbol, args::Tuple, kwargs::NamedTuple)
+#   (values: nothing, Bool, Int64, UInt64, Float64, Float32, String, Symbol, Pair, DateTime,
+#    Tuple, NamedTuple, Dict{String,Any}, Vector, Vector/Matrix{Float32}, Vector{Float64/Int64})
 #   response: (:ok, value, logs) or (:error, message::String, logs)
 #             logs: Vector of (level::Int64, message::String) logged on the server
 # The first request is (:hello, (PROTOCOL_VERSION, token), (;)).
 #
 # Only plain data is encoded (no Julia type information, no code), so receiving is safe.
 
-const PROTOCOL_VERSION = 1
+const PROTOCOL_VERSION = 2        # 2: Dict{String,Any} (channel_info)
 const MAX_FRAME = Int64(typemax(Int32))   # bytes; larger frames are refused (also on 32 bit)
 
 ENDIAN_BOM == 0x04030201 || error("the QuantumX protocol needs a little-endian machine")
 
 const T_NOTHING, T_FALSE, T_TRUE, T_INT, T_FLOAT64, T_FLOAT32, T_STRING, T_SYMBOL, T_UINT64,
       T_TUPLE, T_VECTOR, T_VFLOAT32, T_VFLOAT64, T_VINT, T_MFLOAT32, T_NAMEDTUPLE, T_PAIR,
-      T_DATETIME = 0x00:0x11
+      T_DATETIME, T_DICT = 0x00:0x12
 
 _wstring(io, s) = (b = codeunits(s); write(io, Int64(length(b)), b))
 _rstring(io) = String(read(io, _rlen(io)))
@@ -50,6 +52,12 @@ function encode(io::IO, x::NamedTuple)
     foreach(k -> _wstring(io, String(k)), keys(x))
     foreach(v -> encode(io, v), values(x))
 end
+function encode(io::IO, x::AbstractDict{<:AbstractString})
+    write(io, T_DICT, Int64(length(x)))
+    for (k, v) in x
+        _wstring(io, String(k)); encode(io, v)
+    end
+end
 encode(io::IO, x::AbstractVector{Float32}) = (write(io, T_VFLOAT32, Int64(length(x))); write(io, collect(x)))
 encode(io::IO, x::AbstractVector{Float64}) = (write(io, T_VFLOAT64, Int64(length(x))); write(io, collect(x)))
 encode(io::IO, x::AbstractVector{<:Union{Int8,Int16,Int32,Int64,UInt8,UInt16,UInt32}}) =
@@ -80,6 +88,13 @@ function decode(io::IO)
         n = _rlen(io)
         ks = Tuple(Symbol(_rstring(io)) for _ in 1:n)
         return NamedTuple{ks}(Tuple(decode(io) for _ in 1:n))
+    end
+    if t == T_DICT
+        d = Dict{String,Any}()
+        for _ in 1:_rlen(io)
+            k = _rstring(io); d[k] = decode(io)
+        end
+        return d
     end
     t == T_VFLOAT32 && return read!(io, Vector{Float32}(undef, _rlen(io)))
     t == T_VFLOAT64 && return read!(io, Vector{Float64}(undef, _rlen(io)))

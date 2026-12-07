@@ -101,6 +101,7 @@ _plain(x::Pair) = _plain(x.first) => _plain(x.second)
 _plain(x::NamedTuple) = map(_plain, x)
 _plain(x::AbstractArray{<:Union{Float32,Float64,Int64,Int32}}) = x
 _plain(x::AbstractVector) = map(_plain, x)
+_plain(x::AbstractDict) = Dict{String,Any}(string(k) => _plain(v) for (k, v) in x)
 function _plain(X::MeasData)
     s = X.sampling
     return (devname = X.devname, devtype = X.devtype, rate = s.rate, nsamples = s.nsamples,
@@ -144,8 +145,8 @@ const DEVOPS = Dict{Symbol,Function}(
     :flash_led => flash_led,
     :info => _info,
     :show => dev -> sprint(show, dev),
-    :modules => dev -> [(ip = d.ip, master = k == dev.master, sync = sync_status(d),
-                         analog = analog_connectors(d)) for (k, d) in enumerate(dev.devices)],
+    :modules => DAQQuantumX.module_info,
+    :channel_info => DAQQuantumX.channel_info,
 )
 
 function _open(s::Session, name, ips; kw...)
