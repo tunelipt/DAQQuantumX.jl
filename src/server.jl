@@ -147,6 +147,7 @@ const DEVOPS = Dict{Symbol,Function}(
     :show => dev -> sprint(show, dev),
     :modules => DAQQuantumX.module_info,
     :channel_info => DAQQuantumX.channel_info,
+    :daqinfo => DAQQuantumX.daqinfo,
 )
 
 function _open(s::Session, name, ips; kw...)

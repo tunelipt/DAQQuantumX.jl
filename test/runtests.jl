@@ -91,6 +91,19 @@ const D = DAQQuantumX
         @test D.Server.readmsg(io) == x
     end
 
+    @testset "daqinfo (no modules)" begin
+        dev = DaqQuantumX("x", "QuantumX", D.QXDevice[], 1, DaqChannels(String[], Tuple{Int,Int}[]), String[],
+                          DaqConfig(), DaqTask(), Vector{Float32}[], UInt64[], 0, 0.0)
+        x = daqinfo(dev)
+        @test x == Dict{String,Any}("name" => "x", "devtype" => "QuantumX", "modules" => Dict{String,Any}[],
+                                    "channels" => Dict{String,Any}[])
+        D.fparam!(dev.config, "rate", 600.0); D.fparam!(dev.config, "time", 2.0); D.iparam!(dev.config, "nsamples", 1200)
+        x = daqinfo(dev)
+        @test x["rate"] == 600 && x["time"] == 2 && x["nsamples"] == 1200
+        io = IOBuffer(); D.Server.writemsg(io, x); seekstart(io)
+        @test D.Server.readmsg(io) == x
+    end
+
     @testset "server (no modules)" begin
         S = D.Server
         # plain values: enums become symbols (invalid ones numbers), C strings strings

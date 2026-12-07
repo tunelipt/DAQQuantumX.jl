@@ -19,7 +19,7 @@ import QuantumX
 import QuantumX: QXDevice, PARVIEW_CONNECTORPARAM, PARVIEW_SYSPARAM, signal_path, set_filter, set_sensor, set_zero,
                set_led_mode, flash_led
 
-export DaqQuantumX, sync_status, analog_connectors, module_info, channel_info, set_filter, set_sensor, set_zero, set_led_mode, flash_led
+export DaqQuantumX, sync_status, analog_connectors, module_info, channel_info, daqinfo, set_filter, set_sensor, set_zero, set_led_mode, flash_led
 export daqaddinput, daqconfig, daqconfigdev, daqstart, daqread, daqacquire, daqstop,
        isreading, samplesread, numchannels, daqchannels, daqunits, devname, devtype, daqpeek
 
@@ -530,6 +530,32 @@ function channel_info(dev::DaqQuantumX, channels = nothing)
     idx = _chanindices(dev, channels)
     info = [_channel_info(dev, i) for i in idx]
     return channels isa Union{Integer,AbstractString} ? only(info) : info
+end
+
+"""
+    daqinfo(dev::DaqQuantumX) -> Dict{String,Any}
+
+Configuration of the device and all its channels, as read from the modules:
+
+* `"name"`, `"devtype"`
+* `"rate"` (Hz), `"time"` (s) and `"nsamples"` (`0`: until `daqstop`) once configured
+  ([`daqconfigdev`](@ref))
+* `"modules"`: one Dict per module: `"ip"`, `"master"` (sync master of the device), `"sync"`
+  (`SyncStatus`)
+* `"channels"`: one Dict per channel in channel order, as from [`channel_info`](@ref)
+
+Plain values only, e.g. to store with the measured data.
+"""
+function daqinfo(dev::DaqQuantumX)
+    info = Dict{String,Any}("name" => dev.name, "devtype" => dev.devtype,
+        "modules" => [Dict{String,Any}("ip" => d.ip, "master" => k == dev.master, "sync" => sync_status(d))
+                      for (k, d) in enumerate(dev.devices)],
+        "channels" => numchannels(dev) > 0 ? channel_info(dev) : Dict{String,Any}[])
+    c = dev.config
+    if fhaskey(c, "rate")
+        info["rate"], info["time"], info["nsamples"] = fparam(c, "rate"), fparam(c, "time"), iparam(c, "nsamples")
+    end
+    return info
 end
 
 const _XMLHEAD = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>"

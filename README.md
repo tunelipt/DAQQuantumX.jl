@@ -56,6 +56,7 @@ set_sensor(dev, ["u1", "u2"]; type = :voltage, range = 10)
 module_info(dev)             # ip, sync master, SyncStatus, analog connectors of each module
 info = channel_info(dev)     # e.g. info[1]["sensor"]["type"], info[1]["filter"]["freq"]
 channel_info(dev, "force")   # one channel: a Dict
+daqinfo(dev)                 # Dict: name, rate, time, nsamples, modules, channels (all channel_info)
 
 # zero (tare) all channels or selected ones; returns the stored offsets
 set_zero(dev)
