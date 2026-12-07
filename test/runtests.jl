@@ -132,6 +132,12 @@ const D = DAQQuantumX
         @test req(:ping) == (:ok, :pong, Tuple{Int64,String}[])
         r = req(:daqstart); @test r[1] === :error && occursin("no modules connected", r[2])
         r = req(:rm, "-rf"); @test r[1] === :error && occursin("unknown operation", r[2])
+        # discovery needs no modules (scan_network takes ~3 s: only the function is checked)
+        r = req(:net_adapters); @test r[1] === :ok && startswith(r[2], "<?xml")
+        r = req(:scan_firewire); @test r[1] === :ok && r[2] isa Vector
+        @test S.SERVEROPS[:scan_network] === S._scan_network
+        @test scan_network === D.QuantumX.scan_network && net_adapters === D.QuantumX.net_adapters &&
+              scan_firewire === D.QuantumX.scan_firewire
         @test req(:close)[1] === :ok
         close(c); wait(t); close(srv)
 

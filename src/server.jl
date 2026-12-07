@@ -150,6 +150,20 @@ const DEVOPS = Dict{Symbol,Function}(
     :daqinfo => DAQQuantumX.daqinfo,
 )
 
+# operations that need no device (module discovery): op => function(args...; kw...)
+function _scan_network(args...)
+    # the scan blocks Julia for ~3 s, which would delay the block reads of running acquisitions
+    any(s -> s.dev !== nothing && isreading(s.dev), values(SESSIONS)) &&
+        error("scan_network is not possible while an acquisition is running on this server")
+    return QuantumX.scan_network(args...)
+end
+
+const SERVEROPS = Dict{Symbol,Function}(
+    :net_adapters => () -> QuantumX.net_adapters(),
+    :scan_network => _scan_network,
+    :scan_firewire => QuantumX.scan_firewire,
+)
+
 function _open(s::Session, name, ips; kw...)
     s.dev === nothing || error("this session already has a device open; close it first")
     ips = String.(collect(ips))
@@ -185,6 +199,8 @@ function _call(s::Session, op::Symbol, args, kw)
     op === :open && return _open(s, args...; kw...)
     op === :close && return _close(s)
     op === :ping && return :pong
+    g = get(SERVEROPS, op, nothing)
+    g === nothing || return _plain(g(args...; kw...))
     f = get(DEVOPS, op, nothing)
     f === nothing && error("unknown operation :$op")
     dev = s.dev

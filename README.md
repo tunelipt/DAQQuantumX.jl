@@ -35,6 +35,10 @@ To work on QuantumX.jl at the same time, use a local checkout instead:
 ```julia
 using DAQQuantumX, DAQCore
 
+# find the modules (reexported from QuantumX): (uuid, ip, port, name, type) of each
+scan_network()               # Ethernet, all adapters (~3 s); net_adapters() lists them as XML
+scan_firewire()
+
 # connect the modules; all connectors in analog input mode are selected
 dev = DaqQuantumX("strain", ["192.168.0.219", "192.168.0.217", "192.168.0.218"])
 
@@ -133,6 +137,9 @@ daqconfigdev(dev; rate = 2400, time = 10); X = daqacquire(dev)
 
 * Each connection is a session with its own device; a module can be used by one session at a
   time. When a client disconnects, its acquisition is stopped and its modules are disconnected.
+* `scan_network`, `scan_firewire` and `net_adapters` need no device (the client can call them
+  without connecting modules); they run on the server's computer. `scan_network` is refused while
+  an acquisition is running: it blocks the server for ~3 s.
 * Warnings logged during a request (or during an acquisition it started) are sent to the client.
 * Only clients on the same computer can connect (`127.0.0.1:5600`) unless the server is started
   with `--host 0.0.0.0`; then give `--token <secret>` (or `QUANTUMX_SERVER_TOKEN`), which clients

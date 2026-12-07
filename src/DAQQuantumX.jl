@@ -10,6 +10,7 @@ stamp (the modules must be synchronized, e.g. FireWire: one `SYNCMASTER`, the ot
 Besides the output rate ([`daqconfigdev`](@ref)), the filters, sensors and zero of the selected
 channels can be set with [`set_filter`](@ref), [`set_sensor`](@ref) and [`set_zero`](@ref);
 [`flash_led`](@ref) and [`set_led_mode`](@ref) blink their connector LEDs.
+QuantumX's `scan_network`, `scan_firewire` and `net_adapters` are reexported to find modules.
 """
 module DAQQuantumX
 
@@ -17,9 +18,10 @@ using Dates
 using DAQCore
 import QuantumX
 import QuantumX: QXDevice, PARVIEW_CONNECTORPARAM, PARVIEW_SYSPARAM, signal_path, set_filter, set_sensor, set_zero,
-               set_led_mode, flash_led
+               set_led_mode, flash_led, net_adapters, scan_network, scan_firewire
 
 export DaqQuantumX, sync_status, analog_connectors, module_info, channel_info, daqinfo, set_filter, set_sensor, set_zero, set_led_mode, flash_led
+export net_adapters, scan_network, scan_firewire        # from QuantumX: find modules
 export daqaddinput, daqconfig, daqconfigdev, daqstart, daqread, daqacquire, daqstop,
        isreading, samplesread, numchannels, daqchannels, daqunits, devname, devtype, daqpeek
 
